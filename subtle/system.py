@@ -1,12 +1,14 @@
-"""Windows integration: start with Windows, the clipboard, one running copy, error boxes,
-the graphics card and the user's languages."""
+"""What differs between systems: start with the computer, opening things, one running copy,
+error boxes, the graphics card and the user's languages."""
 
 from __future__ import annotations
 
 import functools
 import os
+import platform
+import re
+import subprocess
 import sys
-import time
 from pathlib import Path
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -39,6 +41,25 @@ def alert(text: str) -> None:
         import ctypes
 
         ctypes.windll.user32.MessageBoxW(None, text, NAME, 0x10)  # MB_ICONERROR
+
+
+def wayland() -> bool:
+    """A Linux desktop where no app sees another's keys or types into it."""
+    return sys.platform == "linux" and bool(os.environ.get("WAYLAND_DISPLAY"))
+
+
+def shell() -> str | None:
+    """The program Subtle is started by (the shell, app/), which it says as it starts the core."""
+    return os.environ.get("SUBTLE_SHELL")
+
+
+def open_path(target: Path | str) -> None:
+    """Open a file, a folder or a mailto: address in the user's own app for it."""
+    if sys.platform == "win32":
+        os.startfile(target)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(target)], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 # What Windows says the user is doing (SHQueryUserNotificationState): a full-screen
@@ -88,10 +109,15 @@ DISCRETE = 2 * GIB  # integrated graphics report a few hundred MB of their own m
 
 @functools.cache
 def gpu() -> tuple[str, int] | None:
-    """The graphics card with the most memory of its own: (name, bytes), from DXGI.
-    None without one (a software adapter does not count), or off Windows."""
+    """The graphics card with the most memory of its own: (name, bytes), from DXGI on
+    Windows. None without one (a software adapter does not count). Apple's chips share
+    the Mac's memory: the two thirds of it Metal may take."""
+    if sys.platform == "darwin":
+        if platform.machine() != "arm64":
+            return None
+        return _run("sysctl", "-n", "machdep.cpu.brand_string"), int(_run("sysctl", "-n", "hw.memsize") or 0) * 2 // 3
     if sys.platform != "win32":
-        return None
+        return _linux_gpu()
     import ctypes
     from ctypes import wintypes
 
@@ -134,17 +160,39 @@ def gpu() -> tuple[str, int] | None:
     return best
 
 
+def _run(*command: str) -> str:
+    try:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _linux_gpu() -> tuple[str, int] | None:
+    """NVIDIA's driver tells its cards, the kernel AMD's."""
+    found = []
+    for line in _run("nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits").splitlines():
+        name, _, mib = line.rpartition(",")
+        if mib.strip().isdigit():
+            found.append((name.strip(), int(mib) << 20))
+    for memory in Path("/sys/class/drm").glob("card*/device/mem_info_vram_total"):
+        try:
+            found.append(("AMD graphics", int(memory.read_text())))
+        except (OSError, ValueError):
+            pass
+    return max(found, key=lambda card: card[1], default=None)
+
+
 def integrated_graphics() -> bool:
-    """Windows with no graphics card of its own: integrated graphics, or none."""
-    if sys.platform != "win32":
-        return False
+    """A computer with no graphics card of its own: integrated graphics, or none."""
     found = gpu()
     return found is None or found[1] < DISCRETE
 
 
 def preferred_languages() -> list[str]:
-    """The languages the user set Windows up with, most wanted first: its display
-    languages, then those of its keyboard layouts ("ru-RU", "pl-PL", "en-US")."""
+    """The languages the user set the computer up with, most wanted first ("ru-RU", "pl-PL",
+    "en-US"): on Windows its display languages, then those of its keyboard layouts."""
+    if sys.platform == "darwin":
+        return re.findall(r"[A-Za-z][\w-]+", _run("defaults", "read", "-g", "AppleLanguages"))
     if sys.platform != "win32":
         lang = os.environ.get("LANG", "").split(".")[0].replace("_", "-")
         return [lang] if lang and lang not in ("C", "POSIX") else []
@@ -164,96 +212,6 @@ def preferred_languages() -> list[str]:
         if kernel32.LCIDToLocaleName((layouts[i] or 0) & 0xFFFF, name, 85, 0):
             found.append(name.value)
     return list(dict.fromkeys(found))
-
-
-# ---- clipboard (Win32, text only) ------------------------------------------
-
-CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE = 1, 7, 13, 16
-TEXT_FORMATS = {CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE}
-GMEM_MOVEABLE = 0x0002
-
-
-def _win32():
-    import ctypes
-    from ctypes import wintypes
-
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    user32.OpenClipboard.argtypes = [wintypes.HWND]
-    user32.GetClipboardData.argtypes = [wintypes.UINT]
-    user32.GetClipboardData.restype = wintypes.HANDLE
-    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
-    user32.SetClipboardData.restype = wintypes.HANDLE
-    user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
-    user32.EnumClipboardFormats.restype = wintypes.UINT
-    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
-    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
-    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalLock.restype = ctypes.c_void_p
-    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalFree.restype = wintypes.HGLOBAL
-    return ctypes, user32, kernel32
-
-
-def _open_clipboard(user32) -> None:
-    for _ in range(10):  # another app may hold it for a moment
-        if user32.OpenClipboard(None):
-            return
-        time.sleep(0.05)
-    raise OSError("the clipboard is busy")
-
-
-def clipboard_text() -> tuple[bool, str | None]:
-    """(holds only text or nothing, that text). False: something richer is on it
-    (HTML from a browser, an image, files) that a text round trip would lose."""
-    ctypes, user32, kernel32 = _win32()
-    _open_clipboard(user32)
-    try:
-        formats, f = set(), user32.EnumClipboardFormats(0)
-        while f:
-            formats.add(f)
-            f = user32.EnumClipboardFormats(f)
-        if not formats:
-            return True, None
-        if not formats <= TEXT_FORMATS or CF_UNICODETEXT not in formats:
-            return False, None
-        handle = user32.GetClipboardData(CF_UNICODETEXT)
-        pointer = kernel32.GlobalLock(handle) if handle else None
-        if not pointer:
-            return False, None
-        try:
-            return True, ctypes.wstring_at(pointer)
-        finally:
-            kernel32.GlobalUnlock(handle)
-    finally:
-        user32.CloseClipboard()
-
-
-def set_clipboard_text(text: str) -> None:
-    ctypes, user32, kernel32 = _win32()
-    data = text.encode("utf-16-le") + b"\0\0"
-    handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
-    if not handle:
-        raise OSError("out of memory for the clipboard")
-    pointer = kernel32.GlobalLock(handle)
-    if not pointer:
-        kernel32.GlobalFree(handle)
-        raise OSError("could not lock clipboard memory")
-    ctypes.memmove(pointer, data, len(data))
-    kernel32.GlobalUnlock(handle)
-    try:
-        _open_clipboard(user32)
-    except OSError:
-        kernel32.GlobalFree(handle)
-        raise
-    try:
-        user32.EmptyClipboard()
-        if not user32.SetClipboardData(CF_UNICODETEXT, handle):
-            kernel32.GlobalFree(handle)  # still ours: the clipboard did not take it
-            raise OSError("the clipboard refused the text")
-    finally:
-        user32.CloseClipboard()
 
 
 # ---- one Subtle at a time ----------------------------------------------------

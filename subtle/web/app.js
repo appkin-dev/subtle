@@ -199,7 +199,7 @@ function meetingEmpty() {
   <h2>Press Start when the call begins</h2>
   <p>Subtle listens to what plays in your headset and to your mic, shows live text, then a cleaner final version with speakers${s.target_language && st.translator !== "none" ? " and translation" : ""}.</p>
   <p class="try">No call right now? Play any video with speech, a talk or a podcast, and press Start.</p>
-  ${s.hotkey_dictation ? `<p class="try">Dictation: in any text field, hold <span class="kbd">${esc(prettyKey(s.hotkey_dictation))}</span> and speak.</p>` : ""}
+  ${s.hotkey_dictation && !S.shortcuts ? `<p class="try">Dictation: in any text field, hold <span class="kbd">${esc(prettyKey(s.hotkey_dictation))}</span> and speak.</p>` : ""}
   ${st.models === "loading" && st.loading ? `<p class="try dim">${esc(st.loading)}</p>` : ""}</div>`;
 }
 const fileFeed = new Feed($("#file-feed"));
@@ -308,8 +308,8 @@ const RENDER = {
     const el = $("#dictation-state");
     el.className = "dictation-state" + (state === "listening" ? " listening" : state === "working" ? " working" : "");
     el.textContent = { ready: "Ready", listening: "Listening…", working: `${S.dictationStep || "Transcribing"}…` }[state] || state;
-    $("#dictation-hotkey").textContent = prettyKey(s.hotkey_dictation);
-    $("#dictation-mode-label").textContent = s.dictation_mode === "toggle" ? "press to start, press again to type" : "hold while you speak";
+    $("#dictation-hotkey").textContent = S.shortcuts ? "Your shortcut" : prettyKey(s.hotkey_dictation);
+    $("#dictation-mode-label").textContent = S.shortcuts ? "see Settings › Hotkeys; press to start, press again to finish" : s.dictation_mode === "toggle" ? "press to start, press again to type" : "hold while you speak";
     options($("#dictation-language"), [["", "Auto-detect"], ...speechLanguages()], s.dictation_language);
     options($("#dictation-target"), [["", "As spoken (no translation)"], ...byName(S.languages.target)], s.dictation_target);
     options($("#dictation-style"), STYLES, s.dictation_style || "polish");
@@ -373,11 +373,13 @@ const RENDER = {
         ${row("Final model", `${esc(S.models.find((m) => m.id === s.final_model)?.name || "")} — change it under Models.`, `<button class="btn small" data-goto="models">Models</button>`)}
       </div>
       <h2>Hotkeys</h2><div class="group">
-        ${row("Start / stop a meeting", "Works while Subtle is in the background.", key("hotkey_meeting"))}
-        ${row("Dictation", "Hold or toggle, see below.", key("hotkey_dictation"))}
-        ${row("Dictation hotkey", "Hold it while you speak, or press once to start and once to finish.", select("dictation_mode", [["hold", "Hold"], ["toggle", "Toggle"]]))}
+        ${S.shortcuts ? row("Dictation", "Your desktop (Wayland) lets no app hear keys meant for another: add a keyboard shortcut with this command in the system’s settings. Press it to start and again to finish.", `<code>${esc(`"${S.shortcuts}" --dictate`)}</code>`)
+          + row("Start / stop a meeting", "The same, with this command.", `<code>${esc(`"${S.shortcuts}" --meeting`)}</code>`)
+        : row("Start / stop a meeting", "Works while Subtle is in the background.", key("hotkey_meeting"))
+          + row("Dictation", "Hold or toggle, see below.", key("hotkey_dictation"))
+          + row("Dictation hotkey", "Hold it while you speak, or press once to start and once to finish.", select("dictation_mode", [["hold", "Hold"], ["toggle", "Toggle"]]))}
         ${row("Dictation indicator", "A small pill at the bottom of the screen while Subtle listens and types: you see it in any app.", toggle("dictation_overlay"))}
-        ${row("In full-screen apps", "Off: in a game, a full-screen video or a presentation the keys go to it, and Subtle does not react (Shift + Space stays walk and jump).", toggle("full_screen_hotkeys"))}
+        ${S.platform !== "win32" ? "" : row("In full-screen apps", "Off: in a game, a full-screen video or a presentation the keys go to it, and Subtle does not react (Shift + Space stays walk and jump).", toggle("full_screen_hotkeys"))}
       </div>
       <h2>GPU memory</h2><div class="group">
         ${row("Unload models", "Models load when a meeting, a dictation or a file needs them (a dictation while you speak, a meeting while its audio is already recorded) and free the memory after this long unused.", select("unload_after_min", [[0, "Never"], [5, "After 5 minutes"], [15, "After 15 minutes"], [60, "After an hour"]]))}
@@ -385,7 +387,7 @@ const RENDER = {
       <h2>App</h2><div class="group">
         ${row("Tray icon", "Closing the window keeps Subtle running in the tray.", toggle("tray"))}
         ${row("Start hidden", "Open straight to the tray.", toggle("start_hidden"))}
-        ${row("Start with Windows", "Launch when you sign in.", toggle("autostart"))}
+        ${row(startWith(), "Launch when you sign in.", toggle("autostart"))}
         ${row("Keep window on top", "Stay above the call window.", toggle("on_top"))}
       </div>
       ${S.update ? `<h2>Updates</h2><div class="group">
@@ -393,7 +395,7 @@ const RENDER = {
           `<button class="btn small" data-action="check-updates" ${["checking", "downloading", "installing"].includes(S.update.state) ? "disabled" : ""}>Check now</button>`)}
       </div>` : ""}
       <h2>About</h2><div class="group">
-        ${row("Feedback", "Opens an email to the developer in your mail app, with your version, Windows and graphics card filled in. Nothing is sent until you send it.", `<button class="btn small" data-action="feedback">Send feedback</button>`)}
+        ${row("Feedback", "Opens an email to the developer in your mail app, with your version, system and graphics card filled in. Nothing is sent until you send it.", `<button class="btn small" data-action="feedback">Send feedback</button>`)}
         ${row("Source code", S.update?.current
             ? `The source of this version is on GitHub: github.com/muspelheim/subtle, tag v${esc(S.update.current)}.`
             : "The source is on GitHub: github.com/muspelheim/subtle.",
@@ -477,6 +479,7 @@ function updateText(u) {
 
 /* ---------------- hotkeys ---------------- */
 
+const startWith = () => S.platform === "win32" ? "Start with Windows" : "Start with the computer";
 function prettyKey(k) {
   return (k || "").split("+").map((p) => p.replace(/[<>]/g, "")).filter(Boolean)
     .map((p) => p.length === 1 ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1)).join(" + ");
@@ -605,7 +608,7 @@ async function load() {
   const st = await api("state");
   Object.assign(S, {
     settings: st.settings, status: st.status, devices: st.devices, models: st.models, languages: st.languages,
-    lines: st.lines, partials: st.partials, sessions: st.sessions, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, claude: st.claude,
+    lines: st.lines, partials: st.partials, sessions: st.sessions, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, shortcuts: st.shortcuts, claude: st.claude,
     suggestedTarget: st.suggested_target, gpu: st.gpu, legal: st.legal,
   });
   mark("nav", "status", "toolbar", "feed", "models", "history", "dictation", "fileOptions", "files", "settings", "notice", "welcome");
@@ -720,8 +723,7 @@ $("#settings-page").addEventListener("click", attempt(async (e) => {
   }
   if (act?.dataset.action === "check-updates") await api("check_updates");
   if (act?.dataset.action === "feedback") {
-    const { url } = await api("feedback");
-    if (S.platform !== "win32") location.href = url;  // on Windows the core opened the mail app
+    await api("feedback");  // the core opens the mail app
   }
   if (act?.dataset.action === "source") await api("source");  // the core opens the browser
   const legal = e.target.closest("[data-legal]");
@@ -997,7 +999,7 @@ function welcomeChoice(id, title, about, extra = "") {
 }
 
 /* The first start asks two things before anything big is downloaded: the language meetings
-   are translated into (from Windows' languages), and where the language model runs. */
+   are translated into (from the system's languages), and where the language model runs. */
 RENDER.welcome = () => {
   if (S.settings.welcome_done !== false) return;
   const w = S.welcome, gpu = S.gpu;
@@ -1015,7 +1017,7 @@ RENDER.welcome = () => {
     <label class="field"><span>Translate meetings into</span>
       <select id="welcome-target">${[["", "Off (transcribe only)"], ...byName(S.languages.target)].map(([v, l]) =>
         `<option value="${esc(v)}" ${v === w.target ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
-    <p class="dim">Each line of a call, as it is said, then in this language${S.suggestedTarget && w.target === S.suggestedTarget ? ", as your Windows is set up" : ""}. Dictation types English whatever you speak: change it on the Dictation page.</p>
+    <p class="dim">Each line of a call, as it is said, then in this language${S.suggestedTarget && w.target === S.suggestedTarget ? ", as your computer is set up" : ""}. Dictation types English whatever you speak: change it on the Dictation page.</p>
     <h2>Language model</h2>
     <p class="dim">It translates, tidies up dictation and writes notes after a call.</p>
     <div class="choices">
@@ -1069,7 +1071,7 @@ $("#welcome-page").addEventListener("click", attempt(async (e) => {
 }));
 
 /* Floating above the page: whether a call that fell silent is over; and, asked once each, at the
-   first meeting, to tell the others; after the first dictation typed, to start with Windows (the
+   first meeting, to tell the others; after the first dictation typed, to start with the computer (the
    hotkey works only while Subtle runs). */
 const CONSENT_LINE = "I’m transcribing this call for my notes. Is that OK with everyone?";
 let noticeDrawn = "";
@@ -1086,9 +1088,12 @@ RENDER.notice = () => {
       <div class="acts"><button class="btn small" data-notice="consent-copy"><svg><use href="#i-copy"/></svg>Copy</button>
       <button class="btn small primary" data-notice="consent-ok">Got it</button></div>`;
   } else if (s.welcome_done && !s.autostart && !s.autostart_offered && S.dictation.some((d) => d.typed)) {
-    html = `<div><b>Dictation works while Subtle runs.</b> Start it with Windows, quietly in the tray, so the hotkey is always there?</div>
+    html = `<div><b>Dictation works while Subtle runs.</b> Start it with ${S.platform === "win32" ? "Windows" : "the computer"}, quietly in the tray, so the hotkey is always there?</div>
       <div class="acts"><button class="btn small" data-notice="autostart-no">Not now</button>
-      <button class="btn small primary" data-notice="autostart-yes">Start with Windows</button></div>`;
+      <button class="btn small primary" data-notice="autostart-yes">${startWith()}</button></div>`;
+  }
+  else if (S.status.keys_problem && S.status.keys_problem !== S.keysSeen) {
+    html = `<div>${esc(S.status.keys_problem)}</div><div class="acts"><button class="btn small primary" data-notice="keys-ok">OK</button></div>`;
   }
   el.hidden = !html;
   if (html !== noticeDrawn) el.innerHTML = noticeDrawn = html;  // redrawn buttons would lose a click
@@ -1098,6 +1103,7 @@ $("#notice").addEventListener("click", attempt(async (e) => {
   if (!b) return;
   const what = b.dataset.notice;
   if (what === "consent-copy") await copyText(CONSENT_LINE);
+  if (what === "keys-ok") { S.keysSeen = S.status.keys_problem; mark("notice"); }
   if (what === "call-keep") await api("keep_recording");
   if (what === "call-stop") await api("stop");
   if (what.startsWith("consent")) await api("settings", { changes: { consent_reminded: true } });

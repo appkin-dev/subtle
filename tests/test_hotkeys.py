@@ -3,6 +3,7 @@ import types
 
 import pytest
 
+from subtle import hotkeys, keys_windows
 from subtle.hotkeys import Hotkeys, parse
 
 DOWN, UP = 0x100, 0x101
@@ -25,13 +26,14 @@ class Controller:
 
 
 @pytest.fixture
-def hk():
+def hk(monkeypatch):
+    monkeypatch.setattr(hotkeys, "_keys", keys_windows.Keys)
     hk = Hotkeys(Controller())
     hk.work = queue.Queue()  # jobs stay here to be checked, the worker never runs them
-    hk.listener = types.SimpleNamespace(suppress_event=lambda: (_ for _ in ()).throw(Swallowed()))
-    hk.keyboard = types.SimpleNamespace(KeyCode=types.SimpleNamespace(from_vk=lambda vk: vk))
+    hk.keys.listener = types.SimpleNamespace(suppress_event=lambda: (_ for _ in ()).throw(Swallowed()))
+    hk.keys.keyboard = types.SimpleNamespace(KeyCode=types.SimpleNamespace(from_vk=lambda vk: vk))
     hk.sent = []
-    hk.typist = types.SimpleNamespace(press=lambda k: hk.sent.append(("down", k)),
+    hk.keys.typist = types.SimpleNamespace(press=lambda k: hk.sent.append(("down", k)),
                                       release=lambda k: hk.sent.append(("up", k)))
     hk.reload()
     return hk
@@ -40,7 +42,7 @@ def hk():
 def key(hk, msg, vk, injected=False):
     """True when the apps get the key, False when the hook swallows it."""
     try:
-        hk._filter(msg, types.SimpleNamespace(vkCode=vk, flags=0x10 if injected else 0))
+        hk.keys._filter(msg, types.SimpleNamespace(vkCode=vk, flags=0x10 if injected else 0))
         return True
     except Swallowed:
         return False

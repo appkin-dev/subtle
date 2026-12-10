@@ -35,8 +35,8 @@ DIARIZE_STEP = 15 * SAMPLE_RATE  # audio added per diarization round
 
 def ffmpeg() -> str:
     """The ffmpeg program files are read with: the LGPL, audio-only build beside the
-    installed core (packaging/ffmpeg.sh), the one build-windows.sh leaves in build/ffmpeg
-    for run.cmd, or one on the PATH."""
+    installed core (packaging/ffmpeg.sh), the one the build scripts leave in build/ffmpeg
+    for an app run from source, or one on the PATH."""
     name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
     beside = (Path(sys.executable).parent if getattr(sys, "frozen", False)
               else Path(__file__).resolve().parents[1] / "build" / "ffmpeg")

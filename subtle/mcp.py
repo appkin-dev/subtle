@@ -377,6 +377,8 @@ def server_command() -> dict:
     no stdio) with the project folder on PYTHONPATH."""
     from .system import launcher
 
+    if app := os.environ.get("APPIMAGE"):  # the core's own path lasts only as long as the app runs
+        return {"command": app, "args": ["mcp"]}
     if getattr(sys, "frozen", False):  # the installed app (PyInstaller)
         return {"command": sys.executable, "args": ["mcp"]}
     python = Path(sys.executable)
@@ -392,10 +394,12 @@ def desktop_config() -> Path:
     since version 3.1623, leaving a .user-data-left.claude_<publisher> mark where it was.
     Before that Windows gave it its own %APPDATA%: a file it made there is in the package's
     LocalCache\Roaming, and it opens that first, the real %APPDATA% one only without it.
-    Other builds read %APPDATA%\Claude."""
+    Other builds read %APPDATA%\Claude. On a Mac it is in Application Support."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
     appdata, local = os.environ.get("APPDATA"), os.environ.get("LOCALAPPDATA")
     if not appdata:
-        raise RuntimeError("Claude Desktop's settings folder is unknown here (no %APPDATA%)")
+        raise RuntimeError("Claude Desktop's settings folder is unknown here")
     name = "claude_desktop_config.json"
     real = Path(appdata) / "Claude" / name
     package = min(Path(local).glob("Packages/Claude_*"), default=None) if local else None

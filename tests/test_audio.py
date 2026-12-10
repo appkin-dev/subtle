@@ -73,7 +73,7 @@ def test_portaudio_is_never_set_up_and_torn_down_at_once(monkeypatch):
     import time
     import types
 
-    from subtle import audio
+    from subtle import audio, audio_windows
 
     inside, most = [0], [0]
     gate = threading.Lock()
@@ -113,11 +113,11 @@ def test_portaudio_is_never_set_up_and_torn_down_at_once(monkeypatch):
 
     def capture():
         for _ in range(10):
-            cap = audio.DeviceCapture(mic, lambda pcm: None)
+            cap = audio_windows.DeviceCapture(mic, lambda pcm: None)
             cap.start()
             cap.stop()
 
-    threads = [threading.Thread(target=lambda: [audio.list_devices() for _ in range(10)]) for _ in range(4)]
+    threads = [threading.Thread(target=lambda: [audio_windows.list_devices() for _ in range(10)]) for _ in range(4)]
     threads.append(threading.Thread(target=capture))
     for t in threads:
         t.start()

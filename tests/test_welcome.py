@@ -182,23 +182,18 @@ def test_feedback_is_an_email_with_the_version_and_what_helps():
 def test_feedback_says_where_subtle_runs_from(data, monkeypatch):
     monkeypatch.setattr(app.system, "gpu", lambda: None)
     body = urllib.parse.parse_qs(Controller().api_feedback()["url"].split("?", 1)[1])["body"][0]
-    assert "Started from: run.cmd" in body and "Graphics: integrated or none" in body
+    assert "Started from: source" in body and "Graphics: integrated or none" in body
     assert "Language model: no language model" in body
 
 
 def test_source_opens_this_versions_tag_and_only_that(data, monkeypatch):
     opened = []
-    monkeypatch.setattr(app.sys, "platform", "linux")
-    monkeypatch.setattr(app.webbrowser, "open", opened.append)
+    monkeypatch.setattr(app.system, "open_path", opened.append)
     c = Controller()
     assert c.api_source()["url"] == "https://github.com/muspelheim/subtle"  # run.cmd: no version known
     c.update = {"current": "0.4.0"}
     assert c.api_source()["url"] == "https://github.com/muspelheim/subtle/tree/v0.4.0"
     assert opened == ["https://github.com/muspelheim/subtle", "https://github.com/muspelheim/subtle/tree/v0.4.0"]
-    monkeypatch.setattr(app.sys, "platform", "win32")
-    monkeypatch.setattr(app.os, "startfile", opened.append, raising=False)
-    c.api_source()
-    assert opened[-1] == "https://github.com/muspelheim/subtle/tree/v0.4.0" and len(opened) == 3
 
 
 def test_asked_once_flags_are_settings():

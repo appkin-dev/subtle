@@ -1,9 +1,13 @@
-"""Audio sources: WASAPI loopback (what the meeting plays), microphones, both
-mixed, WAV files. Every source hands 16 kHz mono float32 chunks to `on_pcm`.
+"""Audio sources: what the computer plays (the meeting), microphones, both mixed,
+WAV files. Every source hands 16 kHz mono float32 chunks to `on_pcm`.
+
+Each system has its own `list_devices` and `DeviceCapture`: audio_windows.py,
+audio_linux.py, audio_mac.py.
 """
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 import wave
@@ -16,16 +20,9 @@ from .asr import MAX_GAIN, SAMPLE_RATE, SPEECH_LEVEL
 
 MAX_LAG = SAMPLE_RATE // 5  # meeting audio held back waiting for mic audio, at most
 MUTED_AFTER = 3 * SAMPLE_RATE  # exact zeros this long from a mic (a live one always hisses): muted
-# PortAudio's set-up and tear-down are not thread-safe: two threads in Pa_Initialize and
-# Pa_Terminate at once (the UI listing devices twice, a dictation press during a meeting
-# start) crash the process. Every PyAudio()/terminate and stream open/start/close goes
-# through this lock; the audio callbacks themselves don't need it.
-PORTAUDIO = threading.Lock()
-
-
 @dataclass
 class Device:
-    index: int
+    index: int | str  # what the system calls it
     name: str
     loopback: bool
     channels: int
@@ -34,38 +31,6 @@ class Device:
     @property
     def label(self) -> str:
         return f"{'Speakers' if self.loopback else 'Mic'}: {self.name.replace(' [Loopback]', '')}"
-
-
-def list_devices() -> tuple[list[Device], int | None, int | None]:
-    """WASAPI loopback + input devices, the default speakers' loopback and Windows'
-    default recording device: the mic you set up, the one calls use too."""
-    import pyaudiowpatch as pyaudio  # Windows-only fork of PyAudio with WASAPI loopback
-
-    with PORTAUDIO:
-        return _list(pyaudio)
-
-
-def _list(pyaudio) -> tuple[list[Device], int | None, int | None]:
-    pa = pyaudio.PyAudio()
-    try:
-        wasapi = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
-        default_out = pa.get_device_info_by_index(wasapi["defaultOutputDevice"])["name"]
-        default_mic = wasapi["defaultInputDevice"]
-        devices, default = [], None
-        for i in range(pa.get_device_count()):
-            info = pa.get_device_info_by_index(i)
-            if info["hostApi"] != wasapi["index"] or info["maxInputChannels"] < 1:
-                continue
-            dev = Device(i, info["name"], bool(info.get("isLoopbackDevice")),
-                         int(info["maxInputChannels"]), int(info["defaultSampleRate"]))
-            devices.append(dev)
-            if dev.loopback and default is None and dev.name.startswith(default_out):
-                default = i
-        devices.sort(key=lambda d: (not d.loopback, d.index != default))
-        mic = default_mic if any(d.index == default_mic for d in devices) else None
-        return devices, default, mic
-    finally:
-        pa.terminate()
 
 
 class Downmixer:
@@ -83,51 +48,6 @@ class Downmixer:
         live = rms > 0.1 * rms.max() if rms.max() > 0 else np.ones(self.channels, bool)
         mono = frames[:, live].mean(axis=1, dtype=np.float32)
         return self.resampler.resample_chunk(mono, last=last)
-
-
-class DeviceCapture:
-    def __init__(self, device: Device, on_pcm):
-        import pyaudiowpatch as pyaudio
-
-        self.on_pcm = on_pcm
-        self.mix = Downmixer(device.channels, device.rate)
-        with PORTAUDIO:
-            self.pa = pyaudio.PyAudio()
-            try:
-                self.stream = self.pa.open(
-                    format=pyaudio.paFloat32,
-                    channels=device.channels,
-                    rate=device.rate,
-                    input=True,
-                    input_device_index=device.index,
-                    frames_per_buffer=device.rate // 20,  # 50 ms
-                    stream_callback=self._callback,
-                    start=False,
-                )
-            except Exception:
-                self.pa.terminate()  # a PyAudio left open freezes PortAudio's device list
-                raise
-        self.paContinue = pyaudio.paContinue
-
-    def _callback(self, data, frame_count, time_info, status):
-        pcm = self.mix(np.frombuffer(data, dtype=np.float32))
-        if len(pcm):
-            self.on_pcm(pcm)
-        return None, self.paContinue
-
-    def start(self) -> None:
-        with PORTAUDIO:
-            self.stream.start_stream()
-
-    def stop(self) -> None:
-        with PORTAUDIO:
-            if self.pa is None:
-                return  # already stopped
-            if self.stream.is_active():
-                self.stream.stop_stream()
-            self.stream.close()
-            self.pa.terminate()
-            self.pa = None
 
 
 class SpeechLevel:
@@ -236,3 +156,11 @@ class FileCapture:
         self.stopping.set()
         if self.thread.is_alive():
             self.thread.join()
+
+
+if sys.platform == "win32":  # last: they import Device and Downmixer from here
+    from .audio_windows import DeviceCapture, list_devices
+elif sys.platform == "darwin":
+    from .audio_mac import DeviceCapture, list_devices
+else:
+    from .audio_linux import DeviceCapture, list_devices

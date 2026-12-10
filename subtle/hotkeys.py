@@ -1,10 +1,12 @@
 """Global hotkeys: start/stop a meeting, hold-to-dictate, Escape to cancel.
 
-A low-level keyboard hook (pynput's) sees every key before any app does. The key
-that completes a hotkey is swallowed there, with its repeats and its release, so
-the focused app never gets it (no stray space in a chat). An unassigned key goes
-out in its place: without one, Windows takes the bare modifiers for a tap and
-opens the Start menu or a menu bar, or switches the keyboard layout.
+Each system sees the keys in its own way, and types the text in its own (its `Keys`):
+keys_windows.py, keys_mac.py, keys_x11.py. Under Wayland (keys_wayland.py) no app sees
+another's keys: a shortcut the user sets in the system's settings runs `subtle --dictate`.
+
+Where every key is seen (Windows, the Mac), the one that completes a hotkey is swallowed,
+with its repeats and its release, so the focused app never gets it (no stray space in a
+chat). X11 gives the app only the hotkeys it asks for.
 
 While a full-screen app has the screen (a game: Shift+Space is walk and jump),
 hotkeys are left to it unless the user turns them on there.
@@ -13,20 +15,17 @@ hotkeys are left to it unless the user turns them on there.
 from __future__ import annotations
 
 import queue
+import sys
 import threading
-import time
 
 from . import system
 from .dictation import Dictation
 
-# Virtual-key codes for what the hotkey recorder writes: <ctrl>+<shift>+<space>, <alt>+m, <f9>...
+# Keys are Windows' virtual-key codes everywhere; what the hotkey recorder writes:
+# <ctrl>+<shift>+<space>, <alt>+m, <f9>...
 NAMED = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "cmd": 0x5B, "space": 0x20,
          **{f"f{n}": 0x6F + n for n in range(1, 25)}}
-SIDES = {0xA0: 0x10, 0xA1: 0x10, 0xA2: 0x11, 0xA3: 0x11, 0xA4: 0x12, 0xA5: 0x12, 0x5C: 0x5B}  # left/right: one
 ESC = 0x1B
-MASK = 0xE8                    # unassigned: types nothing, but Windows sees "a key was pressed"
-KEY_DOWN = (0x0100, 0x0104)    # WM_KEYDOWN, WM_SYSKEYDOWN
-INJECTED = 0x10 | 0x02         # LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED
 
 
 def parse(text: str) -> frozenset[int]:
@@ -46,34 +45,30 @@ def parse(text: str) -> frozenset[int]:
 class Hotkeys:
     def __init__(self, controller):
         self.controller = controller
-        self.dictation = Dictation(controller, self.paste)
+        self.keys = _keys(self)
+        self.dictation = Dictation(controller, self.keys.paste)
         controller.dictation = self.dictation
-        self.pressed: set[int] = set()     # keys the user holds (virtual-key codes, sides merged)
+        self.pressed: set[int] = set()     # keys the user holds (left and right are one)
         self.swallowed: set[int] = set()   # pressed keys the apps never saw: hide their repeats and release
         self.released = threading.Event()  # no key is down
         self.released.set()
         self.combos: dict[str, frozenset] = {}
         self.active: set[str] = set()
-        self.listener = None
-        # The hook must return at once (Windows drops slow hooks and keys stall
+        # Keys must be answered at once (Windows drops slow hooks and keys stall
         # system-wide), so opening the mic etc. happens on this worker.
         self.work: queue.Queue = queue.Queue()
         threading.Thread(target=self._worker, name="hotkeys", daemon=True).start()
 
     def start(self) -> None:
-        from pynput import keyboard
-
-        self.keyboard = keyboard
-        self.typist = keyboard.Controller()  # sends the mask key, from the hook thread only
-        self.listener = keyboard.Listener(win32_event_filter=self._filter)
-        self.listener.daemon = True
-        self.listener.start()
         self.reload()
+        try:
+            self.keys.start()
+        except Exception as e:
+            self.controller.set_keys_problem(f"Hotkeys do not work here: {e}")
         self.controller.listeners.append(lambda e: e["type"] == "settings" and self.reload())
 
     def stop(self) -> None:
-        if self.listener:
-            self.listener.stop()
+        self.keys.stop()
         self.work.put(None)
 
     def _worker(self) -> None:
@@ -92,91 +87,75 @@ class Hotkeys:
                 pass
         self.combos = combos
 
-    def _filter(self, msg, data) -> bool:
-        """Every key event, inside the hook, before any app. Swallowing raises
-        (pynput's suppress_event); otherwise the key goes on to the apps. False:
-        pynput's own per-key callbacks are not needed."""
-        if data.flags & INJECTED:  # typed by software (our own paste too), not by the user
-            return False
-        vk = SIDES.get(data.vkCode, data.vkCode)
-        if msg in KEY_DOWN:
-            self._down(vk)
-        else:
-            self._up(vk)
-        return False
+    # ---- every key, as the system shows it: True when the apps must not get it ----
 
-    def _down(self, vk: int) -> None:
-        repeat = vk in self.pressed
+    def down(self, vk: int) -> bool:
+        if vk in self.pressed:  # still held: the press repeats
+            return vk in self.swallowed
         self.pressed.add(vk)
         self.released.clear()
-        if vk in self.swallowed:  # still held: Windows repeats the press
-            self._swallow(vk, mask=False)
-        if repeat:
-            return
-        if vk == ESC and self.dictation.listening:
-            self.work.put(self.dictation.cancel)
-            self._swallow(vk)
-        if self.controller.hotkeys_paused:  # the UI is recording a new hotkey
-            return
-        for name, combo in self.combos.items():
-            if name not in self.active and vk in combo and combo <= self.pressed:
-                if not self.controller.settings["full_screen_hotkeys"] and system.full_screen():
-                    return  # the game's keys, untouched
-                self.active.add(name)
-                self._activate(name)
-                self._swallow(vk)
+        if self._takes(vk):
+            self.swallowed.add(vk)
+            return True
+        return False
 
-    def _up(self, vk: int) -> None:
+    def up(self, vk: int) -> bool:
         self.pressed.discard(vk)
         for name in [n for n in self.active if vk in self.combos.get(n, ())]:
-            self.active.discard(name)
-            if name == "dictation" and self.controller.settings["dictation_mode"] == "hold":
-                self.work.put(self.dictation.release)
+            self.end(name)
         if not self.pressed:
             self.released.set()
         if vk in self.swallowed:
             self.swallowed.discard(vk)
-            self.listener.suppress_event()
+            return True
+        return False
 
-    def _swallow(self, vk: int, mask: bool = True) -> None:
-        self.swallowed.add(vk)
-        if mask:
-            key = self.keyboard.KeyCode.from_vk(MASK)
-            self.typist.press(key)
-            self.typist.release(key)
-        self.listener.suppress_event()  # raises: the hook drops this event
+    def _takes(self, vk: int) -> bool:
+        if vk == ESC and self.dictation.listening:
+            self.cancel()
+            return True
+        if self.controller.hotkeys_paused:  # the UI is recording a new hotkey
+            return False
+        for name, combo in self.combos.items():
+            if name not in self.active and vk in combo and combo <= self.pressed:
+                if not self.controller.settings["full_screen_hotkeys"] and system.full_screen():
+                    return False  # the game's keys, untouched
+                self.begin(name)
+                return True
+        return False
 
-    def _activate(self, name: str) -> None:
+    # ---- a hotkey ----
+
+    def begin(self, name: str) -> None:
+        """The hotkey went down."""
+        self.active.add(name)
         if name == "meeting":
             threading.Thread(target=self.controller.toggle_meeting, daemon=True).start()
         elif self.controller.settings["dictation_mode"] == "toggle":
-            self.work.put(lambda: self.dictation.release() if self.dictation.listening else self.dictation.press())
+            self.toggle_dictation()
         else:
             self.work.put(self.dictation.press)
 
-    def paste(self, text: str) -> None:
-        """Type `text` into the focused window: through the clipboard (restored after)
-        when it holds text or nothing, else key by key so an image on it survives."""
-        from .system import clipboard_text, set_clipboard_text
+    def end(self, name: str) -> None:
+        """It went up."""
+        self.active.discard(name)
+        if name == "dictation" and self.controller.settings["dictation_mode"] == "hold":
+            self.work.put(self.dictation.release)
 
-        self.released.wait(2.0)  # the hotkey's own keys up, or Ctrl+V lands as Ctrl+Alt+V
-        Key = self.keyboard.Key
-        typist = self.keyboard.Controller()
-        try:
-            plain, old = clipboard_text()
-            if plain:
-                set_clipboard_text(text)
-        except OSError:
-            plain = False
-        if not plain:  # rich content on the clipboard, or no clipboard: type it
-            typist.type(text)
-            return
-        with typist.pressed(Key.ctrl):
-            # V by key code: "v" is looked up in the current layout, and a Russian one has none
-            typist.tap(self.keyboard.KeyCode.from_vk(0x56))
-        time.sleep(0.4)  # let the app read it before the old text comes back
-        if old is not None:
-            try:
-                set_clipboard_text(old)
-            except OSError:
-                pass
+    def toggle_dictation(self) -> None:
+        self.work.put(lambda: self.dictation.release() if self.dictation.listening else self.dictation.press())
+
+    def cancel(self) -> None:
+        self.work.put(self.dictation.cancel)
+
+
+def _keys(hotkeys: Hotkeys):
+    if sys.platform == "win32":
+        from .keys_windows import Keys
+    elif sys.platform == "darwin":
+        from .keys_mac import Keys
+    elif system.wayland():
+        from .keys_wayland import Keys
+    else:
+        from .keys_x11 import Keys
+    return Keys(hotkeys)

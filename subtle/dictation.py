@@ -110,7 +110,7 @@ class Dictation:
 
     def __init__(self, controller, paste):
         self.controller = controller
-        self.paste = paste          # paste(text): types it into the focused window
+        self.paste = paste          # paste(text): types it into the focused window; False: only copied it
         self.on_level = lambda rms: None  # the mic's loudness while listening (the on-screen bars)
         self.lock = threading.Lock()
         self.capture = None
@@ -184,8 +184,7 @@ class Dictation:
             result = self.run(pcm)
             untyped = result.pop("untyped") if result else None
             if result:
-                if not untyped:
-                    self.paste(result["typed"])
+                result["copied"] = not untyped and not self.paste(result["typed"])
                 result["timings"]["total"] = _since(self.released)
                 result["summary"] = summary(result["timings"], result.pop("problem"))
             self.controller.emit("dictation", state="ready", result=result,

@@ -6,7 +6,6 @@ events; everything here is safe to call from any thread.
 
 from __future__ import annotations
 
-import os
 import platform
 import re
 import shutil
@@ -14,7 +13,6 @@ import sys
 import threading
 import time
 import urllib.parse
-import webbrowser
 from functools import partial
 from pathlib import Path
 
@@ -63,6 +61,7 @@ class Controller:
         self.devices: list = []
         self.default_speakers = self.default_mic = None
         self.hotkeys_paused = False        # the UI is recording a new hotkey
+        self.keys_problem: str | None = None  # why hotkeys or typing do not work, as far as known
         self.window = None                 # set by window.py
         self.pick_file = None              # set by window.py: native file dialog
         self.dictation = None              # set by hotkeys.py
@@ -83,6 +82,11 @@ class Controller:
         event = {"type": type_, **data}
         for listener in list(self.listeners):
             listener(event)
+
+    def set_keys_problem(self, problem: str | None) -> None:
+        if problem != self.keys_problem:
+            self.keys_problem = problem
+            self.emit("status", **self.status())
 
     def call(self, name: str, args: dict):
         method = getattr(self, f"api_{name}", None)
@@ -321,6 +325,7 @@ class Controller:
                 "stopping": self.stopping,
                 "started": self.session_started if self.session else None,
                 "stops_at": self.stops_at,
+                "keys_problem": self.keys_problem,
             }
 
     # ---- devices -------------------------------------------------------------
@@ -606,6 +611,7 @@ class Controller:
             "dictations": self.api_dictations(),
             "update": self.update,
             "platform": sys.platform,
+            "shortcuts": system.shell() if system.wayland() else None,  # whose --dictate a shortcut runs (Wayland)
             "claude": mcp.setup(),  # Settings › Claude
             # The welcome: what to suggest translating into, and whether Gemma would have a GPU.
             "suggested_target": languages.suggest_target(system.preferred_languages()),
@@ -857,16 +863,14 @@ class Controller:
     def api_open_sessions(self) -> dict:
         folder = self.sessions_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        if sys.platform == "win32":
-            os.startfile(folder)
+        system.open_path(folder)
         return {"path": str(folder)}
 
     def api_open(self, path: str) -> dict:
         target = Path(path).resolve()
         if self.sessions_dir().resolve() not in (target, *target.parents):
             raise PermissionError("Only recordings can be opened")
-        if sys.platform == "win32":
-            os.startfile(target)
+        system.open_path(target)
         return {}
 
     def api_delete_session(self, path: str) -> dict:
@@ -1092,22 +1096,18 @@ class Controller:
     def api_feedback(self) -> dict:
         """A new email to the developer in the user's mail app, with what helps answer it."""
         url = feedback_url(self.update.get("current") if self.update else None, [
-            "Started from: " + ("the installed app" if getattr(sys, "frozen", False) else "run.cmd"),
-            f"Windows: {platform.platform()}" if sys.platform == "win32" else f"System: {platform.platform()}",
+            "Started from: " + ("the installed app" if getattr(sys, "frozen", False) else "source"),
+            f"System: {platform.platform()}",
             f"Graphics: {gpu[0]}" if (gpu := system.gpu()) else "Graphics: integrated or none",
             f"Speech: {catalog.BY_ID[self.settings['final_model']].name} on {self.models.backend or 'not loaded yet'}",
             f"Language model: {llm.name()}"])
-        if sys.platform == "win32":
-            os.startfile(url)
-        return {"url": url}  # elsewhere the window opens it
+        system.open_path(url)
+        return {"url": url}
 
     def api_source(self) -> dict:
         """This version's source code on GitHub, in the user's browser: the one URL this opens."""
         url = source_url(self.update.get("current") if self.update else None)
-        if sys.platform == "win32":
-            os.startfile(url)
-        else:
-            webbrowser.open(url)  # never the window itself: that would replace Subtle's page
+        system.open_path(url)  # never the window itself: that would replace Subtle's page
         return {"url": url}
 
     def api_open_legal(self, name: str) -> dict:
@@ -1115,8 +1115,7 @@ class Controller:
         folder = legal_dir()
         if folder is None or name not in ("LICENSE.txt", "THIRD-PARTY-NOTICES.txt"):
             raise FileNotFoundError("The licences come with the installed app")
-        if sys.platform == "win32":
-            os.startfile(folder / name)
+        system.open_path(folder / name)
         return {}
 
     def shutdown(self) -> None:
@@ -1161,8 +1160,8 @@ def source_url(version: str | None) -> str:
 
 
 def legal_dir() -> Path | None:
-    """The installed Windows app's legal folder (LICENSE.txt, THIRD-PARTY-NOTICES.txt), beside its core."""
-    if not getattr(sys, "frozen", False) or sys.platform != "win32":
+    """The installed app's legal folder (LICENSE.txt, THIRD-PARTY-NOTICES.txt), beside its core."""
+    if not getattr(sys, "frozen", False):
         return None
     folder = Path(sys.executable).resolve().parent.parent / "legal"
     return folder if folder.is_dir() else None

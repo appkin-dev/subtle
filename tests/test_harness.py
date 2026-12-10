@@ -181,7 +181,7 @@ def test_in_wsl_it_runs_through_wsl_exe_with_the_path_it_was_found_with(cli, mon
 
 
 def test_one_uninstalled_from_wsl_is_looked_for_again(cli, monkeypatch):
-    ran = wsl_answers(monkeypatch, 127, "", "env: ‘/home/u/.local/bin/claude’: No such file or directory")
+    wsl_answers(monkeypatch, 127, "", "env: ‘/home/u/.local/bin/claude’: No such file or directory")
     looks = []
     monkeypatch.setattr(harness, "_in_wsl", lambda: looks.append(1) or {})
     monkeypatch.setattr(harness, "WINDOWS", True)

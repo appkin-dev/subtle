@@ -1,10 +1,9 @@
 """The local language model: Gemma 4 E4B in llama.cpp's llama-server.
 
 The server runs hidden on 127.0.0.1 with a random port and API key, all layers
-on the GPU (Vulkan; the CPU without one, or when the GPU cannot take it). On
-Windows it sits in a job object, so it dies with Subtle however Subtle ends, a
-native crash included. llama.cpp
-and the model are downloaded on first use, pinned and checked by SHA-256 like
+on the GPU (Vulkan; Metal on a Mac; the CPU without one, or when the GPU cannot take it). On
+Windows it sits in a job object, elsewhere a small shell script waits beside it, so it dies
+with Subtle however Subtle ends, a native crash included. llama.cpp and the model are downloaded on first use, pinned and checked by SHA-256 like
 the speech models. Anything that needs a general instruct model asks `complete()`.
 
 Unless the user chose an API they hold a key for (cloud.py, `use()`), or an agent
@@ -18,11 +17,13 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import secrets
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
@@ -34,12 +35,27 @@ from . import cloud, harness, models as catalog
 from .system import integrated_graphics
 
 BUILD = "b12774"  # the build llama.cpp's v1.1.0 release points to
-RUNTIME = catalog.Spec(
-    f"llama.cpp-{BUILD}", f"llama.cpp {BUILD}", "runtime", "ggml-org/llama.cpp", BUILD,
-    f"llama-{BUILD}-bin-win-vulkan-x64.zip",
-    "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22", 39160850,
-    source=f"https://github.com/ggml-org/llama.cpp/releases/download/{BUILD}/llama-{BUILD}-bin-win-vulkan-x64.zip",
-)
+RUNTIMES = {  # (system, processor) -> what its archive is called, its SHA-256 and size
+    ("win32", "AMD64"): ("win-vulkan-x64.zip",
+                         "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22", 39160850),
+    ("linux", "x86_64"): ("ubuntu-vulkan-x64.tar.gz",
+                          "75b7044df1232bd5bc78ffc753f14a5a44d9f3b5c67228b6103705c57084d02d", 37166104),
+    ("darwin", "arm64"): ("macos-arm64.tar.gz",
+                          "70311c4751ed3221e63f47769327dd088d7400f76dcfb81c66ec843db165814d", 16889601),
+    ("darwin", "x86_64"): ("macos-x64.tar.gz",
+                           "0368e3dbdae70065a928c130aa235efc84090bb7817c3267998f00df4e6ed862", 12619002),
+}
+
+
+def _runtime(system: str, processor: str) -> catalog.Spec:
+    # Windows on ARM runs the x64 one, as it runs Subtle; a system with none is told so in runtime().
+    name, sha256, size = RUNTIMES.get((system, processor)) or RUNTIMES["win32", "AMD64"]
+    file = f"llama-{BUILD}-bin-{name}"
+    return catalog.Spec(f"llama.cpp-{BUILD}", f"llama.cpp {BUILD}", "runtime", "ggml-org/llama.cpp", BUILD, file,
+                        sha256, size, source=f"https://github.com/ggml-org/llama.cpp/releases/download/{BUILD}/{file}")
+
+
+RUNTIME = _runtime(sys.platform, platform.machine())
 MODEL = catalog.BY_ID[catalog.LLM]
 CONTEXT = 16384      # tokens, shared by the slots: an hour of transcript fits
 SLOTS = 2            # a short request need not wait behind a long one
@@ -96,6 +112,9 @@ class Server:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if sys.platform == "win32":
             _tie_to_us(self.proc)
+        else:  # ends it when its stdin closes: when stop() does that, or Subtle ends, however it does
+            self.leash = subprocess.Popen(["/bin/sh", "-c", f"read _; kill -9 {self.proc.pid}"], stdin=subprocess.PIPE,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     def wait_ready(self, timeout: float = START_TIMEOUT) -> None:
         deadline = time.monotonic() + timeout
@@ -118,6 +137,10 @@ class Server:
         return lines[-1] if lines else "no output"
 
     def stop(self) -> None:
+        if sys.platform != "win32":  # first: the server's process id may become another's
+            self.leash.kill()
+            self.leash.stdin.close()
+            self.leash.wait(timeout=10)
         self.proc.kill()  # nothing to save: the model is read-only
         self.proc.wait(timeout=10)
 
@@ -230,7 +253,8 @@ def name() -> str:
 
 
 def _exe() -> Path:
-    return catalog.data_dir() / "llama.cpp" / BUILD / "llama-server.exe"
+    folder = catalog.data_dir() / "llama.cpp" / BUILD
+    return folder / "llama-server.exe" if sys.platform == "win32" else folder / f"llama-{BUILD}" / "llama-server"
 
 
 def downloaded() -> bool:
@@ -250,14 +274,13 @@ _unpacking = threading.Lock()  # a download at start-up and a start may both get
 
 
 def runtime(progress=lambda done, total: None) -> Path:
-    """llama-server.exe of the pinned build, downloaded and unpacked on first use."""
-    if sys.platform != "win32":
-        raise RuntimeError("The language model runs on Windows only")
+    """llama-server of the pinned build, downloaded and unpacked on first use."""
+    if sys.platform != "win32" and (sys.platform, platform.machine()) not in RUNTIMES:
+        raise RuntimeError(f"The language model does not run on this computer ({platform.machine()})")
     exe = _exe()
-    folder = exe.parent
     with _unpacking:
         if not exe.exists():
-            _unpack(folder, progress)
+            _unpack(catalog.data_dir() / "llama.cpp" / BUILD, progress)
     return exe
 
 
@@ -265,8 +288,8 @@ def _unpack(folder: Path, progress) -> None:
     archive = catalog.ensure(RUNTIME, progress)
     part = folder.with_name(BUILD + ".part")
     shutil.rmtree(part, ignore_errors=True)
-    with zipfile.ZipFile(archive) as z:
-        z.extractall(part)
+    with (zipfile.ZipFile(archive) if archive.suffix == ".zip" else tarfile.open(archive)) as z:
+        z.extractall(part, **({} if archive.suffix == ".zip" else {"filter": "data"}))
     shutil.rmtree(folder, ignore_errors=True)
     part.replace(folder)
     archive.unlink()

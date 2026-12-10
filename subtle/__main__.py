@@ -95,8 +95,8 @@ def run_core(args) -> int:
     the shell: {"type": "ready", "url", "settings", "status"} once it serves, then
     every "status" and "settings" event ({"type": "error", "message"} if it cannot
     start; "kind": "in_use" when something else holds what it needs), {"type": "idle", "idle", "id"} when asked, {"type": "check_updates"} when the
-    user asks for that, {"type": "show"} when another launch wants the window. Its stdin,
-    JSON lines from the shell: {"call": "toggle_meeting"}, {"call": "idle", "id"} (may an
+    user asks for that, {"type": "pill"} with what the dictation indicator shows (overlay.py), {"type": "show"} when another launch wants the window. Its stdin,
+    JSON lines from the shell: {"call": "toggle_meeting"}, {"call": "toggle_dictation"} (`subtle --dictate`), {"call": "idle", "id"} (may an
     update install now?), {"call": "update", "state"} (the
     shell's updater, shown in Settings), {"call": "quit"}; stdin closing (the shell is
     gone) quits too. Quitting saves a running meeting first. Everything else it prints
@@ -137,12 +137,12 @@ def run_core(args) -> int:
         controller = Controller(args.backend)
         controller.set_autostart = lambda enabled: None  # the shell's: it starts with the computer
         controller.check_updates = lambda: send({"type": "check_updates"})  # the shell updates the app
-        controller.listeners.append(lambda e: e["type"] in ("status", "settings") and send(e))
         server = Server(controller, port=args.port)
         server.start()
         hotkeys = Hotkeys(controller)
         hotkeys.start()
-        overlay = Overlay()  # dictation happens in other apps: the pill shows there
+        controller.listeners.append(lambda e: e["type"] in ("status", "settings") and send(e))
+        overlay = Overlay(send)  # dictation happens in other apps: the pill shows there
         overlay.start()
         hotkeys.dictation.on_level = overlay.level
         controller.listeners.append(lambda e: overlay.on_event(e, bool(controller.settings["dictation_overlay"])))
@@ -168,6 +168,8 @@ def run_core(args) -> int:
                 break
             if call == "toggle_meeting":
                 threading.Thread(target=controller.toggle_meeting, daemon=True).start()
+            elif call == "toggle_dictation":
+                hotkeys.toggle_dictation()
             elif call == "idle":
                 send({"type": "idle", "idle": not controller.busy(), "id": message.get("id")})
             elif call == "update":
@@ -230,7 +232,7 @@ def list_devices() -> int:
     found, default, mic = devices()
     for d in found:
         mark = "*" if d.index in (default, mic) else " "
-        print(f"{mark} [{d.index:2}] {d.label}  ({d.channels} ch, {d.rate} Hz)")
+        print(f"{mark} [{d.index}] {d.label}  ({d.channels} ch, {d.rate} Hz)")
     return 0
 
 
@@ -260,7 +262,7 @@ def probe(seconds: float) -> int:
         rms = float(np.sqrt(np.mean(pcm**2))) if len(pcm) else 0.0
         print(f"{name:7} {len(pcm) / asr.SAMPLE_RATE:5.1f}s  RMS {rms:.4f}  {label}")
     if not parts["meeting"]:
-        print("No meeting buffers: WASAPI loopback is silent while nothing is playing.")
+        print("No meeting buffers: there are none while nothing is playing.")
     return 0
 
 

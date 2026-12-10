@@ -288,7 +288,7 @@ def test_a_broken_claude_desktop_config_is_left_alone(home, monkeypatch):
         assert path.read_text(encoding="utf-8") == broken
     assert sorted(p.name for p in path.parent.iterdir()) == ["claude_desktop_config.json"]
     monkeypatch.delenv("APPDATA")
-    with pytest.raises(RuntimeError, match="APPDATA"):
+    with pytest.raises(RuntimeError, match="unknown here"):
         mcp.add_to_desktop()
 
 

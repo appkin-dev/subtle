@@ -1,10 +1,12 @@
 import json
+import os
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -59,6 +61,8 @@ class Handler(BaseHTTPRequestHandler):
 
 HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), Handler).serve_forever()
 '''
+
+ROOT = Path(__file__).parents[1]
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the fake server is a shell script")
 
@@ -254,7 +258,7 @@ def test_complete_does_not_wait_for_a_download(fake, monkeypatch):
 
 @posix_only
 def test_with_nothing_to_download_a_start_is_no_download(fake, monkeypatch):
-    for f in (fake / "llama.cpp" / llm.BUILD / "llama-server.exe", fake / "models" / llm.MODEL.file):
+    for f in (llm._exe(), fake / "models" / llm.MODEL.file):
         f.parent.mkdir(parents=True)
         f.touch()
     monkeypatch.setenv("FAKE_DELAY", "0.5")
@@ -290,6 +294,36 @@ def test_stop_during_the_download_cancels_the_launch(fake, monkeypatch):
     assert not llm.running()
 
 
+@posix_only
+def test_the_server_ends_with_subtle(fake):
+    """Killed outright, with no chance to stop it: as a native crash would."""
+    script = ("import sys; from pathlib import Path; from subtle import llm\n"
+              f"s = llm.Server(Path({str(fake / 'llama-server')!r}), Path('m.gguf'), Path({str(fake / 'log')!r}))\n"
+              "s.wait_ready(10); print(s.proc.pid, flush=True); import time; time.sleep(60)")
+    subtle = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True, cwd=ROOT)
+    pid = int(subtle.stdout.readline())
+    subtle.kill()
+    subtle.wait()
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+            with open(f"/proc/{pid}/stat") as f:  # ended, but nobody has asked how yet
+                if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                    return
+        except (OSError, FileNotFoundError):
+            return
+        time.sleep(0.05)
+    pytest.fail("it still runs")
+
+
+@pytest.mark.parametrize("system, processor, ends", [
+    ("win32", "AMD64", "win-vulkan-x64.zip"), ("linux", "x86_64", "ubuntu-vulkan-x64.tar.gz"),
+    ("darwin", "arm64", "macos-arm64.tar.gz"), ("darwin", "x86_64", "macos-x64.tar.gz")])
+def test_each_system_gets_its_own_llama_cpp(system, processor, ends):
+    spec = llm._runtime(system, processor)
+    assert spec.file == f"llama-{llm.BUILD}-bin-{ends}" and spec.url.endswith(spec.file) and len(spec.sha256) == 64
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows job objects")
 def test_server_process_sits_in_a_job_that_kills_it_with_us():
     import ctypes
@@ -306,10 +340,29 @@ def test_server_process_sits_in_a_job_that_kills_it_with_us():
         proc.kill()
 
 
-def test_runtime_is_windows_only(monkeypatch):
+def test_a_computer_llama_cpp_is_not_built_for_says_so(monkeypatch):
     monkeypatch.setattr(llm.sys, "platform", "linux")
-    with pytest.raises(RuntimeError, match="Windows"):
+    monkeypatch.setattr(llm.platform, "machine", lambda: "riscv64")
+    with pytest.raises(RuntimeError, match="riscv64"):
         llm.runtime()
+
+
+@posix_only
+def test_llama_cpp_is_unpacked_from_its_archive(tmp_path, monkeypatch):
+    """A tar with links in it, its programs still programs."""
+    folder = tmp_path / f"llama-{llm.BUILD}"
+    folder.mkdir()
+    (folder / "llama-server").write_text("#!/bin/sh\necho hello\n")
+    (folder / "llama-server").chmod(0o755)
+    (folder / "lib.so").symlink_to("llama-server")
+    archive = tmp_path / "data" / llm.RUNTIME.file
+    archive.parent.mkdir()
+    subprocess.run(["tar", "-czf", archive, "-C", tmp_path, folder.name], check=True)
+    monkeypatch.setattr(llm.catalog, "data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(llm.catalog, "ensure", lambda spec, progress: archive)
+    exe = llm.runtime()
+    assert subprocess.run([exe], capture_output=True, text=True).stdout == "hello\n"
+    assert (exe.parent / "lib.so").is_symlink() and not archive.exists()
 
 
 # ---- the controller's side -----------------------------------------------------

@@ -11,7 +11,7 @@ DEFAULTS = {
     "preferred_languages": [],   # the locales Auto-detect picks from, also first in the lists; [] = any
     # Meeting
     "meeting_device": None,      # device label; None = the default speakers
-    "mic_device": None,          # device label; None = Windows' default mic, "off" = none
+    "mic_device": None,          # device label; None = the default mic, "off" = none
     "speech_language": None,     # locale such as "en-US"; None = detect
     "target_language": None,     # translation target; None = transcribe only. The welcome asks
     # Dictation
@@ -45,7 +45,7 @@ DEFAULTS = {
     # Asked once
     "welcome_done": False,       # the first start's two questions: translation language, language model
     "consent_reminded": False,   # the first meeting's reminder to tell the others
-    "autostart_offered": False,  # after the first dictation typed: start with Windows?
+    "autostart_offered": False,  # after the first dictation typed: start with the computer?
 }
 # What an install from before the welcome had without choosing it: it keeps them.
 BEFORE_WELCOME = {"target_language": "ru", "llm_provider": "local", "welcome_done": True}

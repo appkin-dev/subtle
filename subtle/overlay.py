@@ -1,6 +1,9 @@
 """The dictation indicator: a small pill at the bottom of the screen you are typing
 on, above every window, while Subtle listens and works.
 
+On the Mac and under X11 the shell shows it (app/src/pill.rs), told what to show here; under
+Wayland, where an app cannot put a window in place, it is a notification. Below, Windows':
+
 It must never take focus or a click: the text has to land where the user is typing.
 So it is a layered tool window that does not activate and lets clicks through,
 drawn with Pillow and handed to Windows as a picture (UpdateLayeredWindow). It is
@@ -10,6 +13,8 @@ All window calls happen on the overlay's own thread.
 
 from __future__ import annotations
 
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -18,6 +23,7 @@ from collections import deque
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from . import system
 from .dictation import seconds
 
 # The app's tokens (style.css :root, DESIGN.md): --bg at 93%, --text, --dim,
@@ -107,7 +113,10 @@ class Overlay:
     While listening or working, the pill counts the seconds: how long the user has
     spoken, then how long they have waited (across the working steps)."""
 
-    def __init__(self):
+    def __init__(self, send=None):
+        self.send = send        # to the shell (off Windows)
+        self.paint = None       # off Windows: paint(kind, text, detail, levels, phase)
+        self.painting = threading.Lock()  # what was looked at last is painted last
         self.lock = threading.Lock()
         self.kind, self.text, self.detail, self.until = None, "", "", 0.0
         self.since = 0.0  # when listening, or the work after it, began
@@ -123,6 +132,13 @@ class Overlay:
 
     def start(self) -> None:
         if sys.platform != "win32":
+            if system.wayland():
+                self.paint = Notification()
+            elif self.send:
+                self.paint = lambda kind, text, detail, levels, phase: self.send(
+                    {"type": "pill", "kind": kind, "text": text, "detail": detail, "levels": levels, "phase": phase})
+            if self.paint:
+                threading.Thread(target=self._tick, name="overlay-tick", daemon=True).start()
             return
         self.thread = threading.Thread(target=self._run, name="overlay", daemon=True)
         self.thread.start()
@@ -173,7 +189,9 @@ class Overlay:
             self.show("working", _short(event["wait"]), hide_after=3.0)
         elif event.get("error"):
             self.show("error", _short(event["error"]), hide_after=4.0)
-        elif result := event.get("result"):
+        elif (result := event.get("result")) and result.get("copied"):
+            self.show("done", f"Copied: paste it with {'Cmd' if sys.platform == 'darwin' else 'Ctrl'}+V", hide_after=5.0)
+        elif result:
             self.show("done", f"Pasted in {seconds(result['timings']['total'])}", hide_after=3.0,
                       detail=result["summary"])
         elif event.get("note"):
@@ -186,6 +204,17 @@ class Overlay:
     def _post(self, message: int) -> None:
         if self.tid:
             _user32.PostThreadMessageW(self.tid, message, 0, 0)
+            return
+        with self.painting:
+            paint = self.paint
+            if paint is None:
+                return
+            kind, text, levels, phase, detail = self._look()
+            if message == WM_QUIT_OVERLAY:
+                kind, self.paint = None, None
+            if kind or self.shown:
+                paint(kind, text, detail, levels, phase)
+            self.shown = bool(kind)
 
     def _run(self) -> None:
         self.tid = _kernel32.GetCurrentThreadId()
@@ -214,7 +243,7 @@ class Overlay:
 
     def _tick(self) -> None:
         """Animate while listening or working; hide when a final message is due."""
-        while self.tid:
+        while self.tid or self.paint:
             time.sleep(FRAME_S)
             with self.lock:
                 due = self.until and time.monotonic() >= self.until
@@ -225,11 +254,15 @@ class Overlay:
             if due or moving:
                 self._post(WM_DRAW)
 
-    def _draw(self) -> None:
+    def _look(self) -> tuple:
         with self.lock:
             kind, text, levels, phase = self.kind, self.text, list(self.levels), self.phase // 4
             counting = kind in ("listening", "working") and not self.until  # a passing message counts nothing
             detail = f"{time.monotonic() - self.since:.1f} s" if counting else self.detail
+        return kind, text, levels, phase, detail
+
+    def _draw(self) -> None:
+        kind, text, levels, phase, detail = self._look()
         if kind is None:
             if self.shown:
                 _user32.ShowWindow(self.hwnd, SW_HIDE)
@@ -252,6 +285,36 @@ class Overlay:
             return 0, 0
         work = info.rcWork
         return work.left + (work.right - work.left - w) // 2, work.bottom - h - round(56 * scale)
+
+
+class Notification:
+    """The pill as a desktop notification, changed in place (gdbus comes with every GTK desktop)."""
+
+    def __init__(self):
+        self.id, self.said = 0, None
+
+    def __call__(self, kind, text, detail, levels, phase) -> None:
+        said = (kind, text)
+        if said == self.said:  # no need to count the seconds there
+            return
+        self.said = said
+        if kind is None:
+            self._call("CloseNotification", str(self.id))
+            return
+        answer = self._call("Notify", "Subtle", str(self.id), "", text, detail if kind in ("done", "error") else "",
+                            "[]", "{'transient': <true>}", "5000")
+        if found := re.search(r"uint32 (\d+)", answer):
+            self.id = int(found[1])
+
+    @staticmethod
+    def _call(method: str, *args: str) -> str:
+        try:
+            return subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                                   "--object-path", "/org/freedesktop/Notifications",
+                                   "--method", f"org.freedesktop.Notifications.{method}", "--", *args],
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
 
 
 def _layer(hwnd, img: Image.Image, x: int, y: int) -> None:
