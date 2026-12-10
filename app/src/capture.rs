@@ -5,7 +5,10 @@
 //! It is done here and not in the core because the permissions, and what macOS says when
 //! it asks for them, are this program's.
 
+use std::ffi::OsStr;
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, SupportedStreamConfig};
@@ -15,10 +18,10 @@ type Failure = Box<dyn std::error::Error>;
 
 /// Run `subtle-app capture ...`: the exit code.
 pub fn run(args: &[String]) -> i32 {
-    // Only for the core: started by launchd (`open --args capture ...`), another program's
-    // recording would pass for Subtle's, with the permissions Subtle was given.
-    if std::os::unix::process::parent_id() == 1 {
-        eprintln!("only Subtle's core records with this");
+    // Only for this app's own core: another program's recording would pass for Subtle's, with
+    // the permissions Subtle was given. (In development the core is any Python.)
+    if !cfg!(debug_assertions) && !asked_by_core().unwrap_or(false) {
+        eprintln!("only Subtle's own core records with this");
         return 1;
     }
     let done = match args {
@@ -33,6 +36,24 @@ pub fn run(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// Whether the program that started this one is the core in this app's bundle.
+fn asked_by_core() -> std::io::Result<bool> {
+    extern "C" {
+        fn proc_pidpath(pid: i32, buffer: *mut u8, size: u32) -> i32; // <libproc.h>
+    }
+    let mut path = [0u8; 4096]; // PROC_PIDPATHINFO_MAXSIZE
+    let parent = std::os::unix::process::parent_id() as i32;
+    // SAFETY: it writes no more than the size it is given.
+    let length = unsafe { proc_pidpath(parent, path.as_mut_ptr(), path.len() as u32) };
+    if length <= 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let parent = Path::new(OsStr::from_bytes(&path[..length as usize])).canonicalize()?;
+    let shell = std::env::current_exe()?.canonicalize()?; // Contents/MacOS/subtle-app
+    let contents = shell.parent().and_then(Path::parent).unwrap_or(Path::new("/"));
+    Ok(parent == contents.join("Resources").join("core").join("subtle-core"))
 }
 
 fn name(device: &Device) -> Result<String, Failure> {

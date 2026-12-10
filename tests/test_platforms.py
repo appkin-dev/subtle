@@ -119,6 +119,7 @@ def test_a_mac_names_its_languages_and_its_chip(monkeypatch):
 
 
 def test_claude_starts_the_appimage_and_not_what_is_inside_it(monkeypatch):
+    monkeypatch.setattr(mcp.sys, "platform", "linux")
     monkeypatch.setenv("APPIMAGE", "/home/me/Subtle.AppImage")
     assert mcp.server_command() == {"command": "/home/me/Subtle.AppImage", "args": ["mcp"]}
 

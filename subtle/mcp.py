@@ -377,7 +377,7 @@ def server_command() -> dict:
     no stdio) with the project folder on PYTHONPATH."""
     from .system import launcher
 
-    if app := os.environ.get("APPIMAGE"):  # the core's own path lasts only as long as the app runs
+    if sys.platform == "linux" and (app := os.environ.get("APPIMAGE")):  # the core's own path lasts only as long as the app runs
         return {"command": app, "args": ["mcp"]}
     if getattr(sys, "frozen", False):  # the installed app (PyInstaller)
         return {"command": sys.executable, "args": ["mcp"]}

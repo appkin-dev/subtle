@@ -141,7 +141,8 @@ fn core_in(resources: &Path) -> Command {
     let mut command = Command::new(resources.join("core").join(name));
     // An AppImage's libraries are for the window: the core would give them to the graphics
     // driver, which needs the system's.
-    if let (Some(appdir), Ok(paths)) = (std::env::var_os("APPDIR"), std::env::var("LD_LIBRARY_PATH")) {
+    let appdir = if cfg!(target_os = "linux") { std::env::var_os("APPDIR") } else { None };
+    if let (Some(appdir), Ok(paths)) = (appdir, std::env::var("LD_LIBRARY_PATH")) {
         let rest: Vec<&str> = paths.split(':').filter(|p| !p.is_empty() && !Path::new(p).starts_with(&appdir)).collect();
         command.env("LD_LIBRARY_PATH", rest.join(":"));
     }
@@ -167,7 +168,8 @@ fn start_core(app: &AppHandle) -> Result<(ChildStdout, JoinHandle<()>), String> 
     };
     // Itself: what a shortcut runs, and on a Mac what records. An AppImage's own path, not
     // that of its contents, which are there only while it runs.
-    if let Some(shell) = std::env::var_os("APPIMAGE").or_else(|| std::env::current_exe().ok().map(Into::into)) {
+    let appimage = if cfg!(target_os = "linux") { std::env::var_os("APPIMAGE") } else { None };
+    if let Some(shell) = appimage.or_else(|| std::env::current_exe().ok().map(Into::into)) {
         command.env("SUBTLE_SHELL", shell);
     }
     command.arg("--core").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
