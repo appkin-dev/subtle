@@ -151,14 +151,16 @@ fn core_in(resources: &Path) -> Command {
 /// The core's command: the packaged one next to the shell, or `SUBTLE_CORE`
 /// (development: "python -P -m subtle").
 fn start_core(app: &AppHandle) -> Result<(ChildStdout, JoinHandle<()>), String> {
-    let mut command = match std::env::var("SUBTLE_CORE") {
-        Ok(line) => {
+    // Not in a Mac's finished app: what it starts has the permissions it was given (the mic).
+    let other = if cfg!(all(target_os = "macos", not(debug_assertions))) { None } else { std::env::var("SUBTLE_CORE").ok() };
+    let mut command = match other {
+        Some(line) => {
             let mut parts = line.split_whitespace();
             let mut c = Command::new(parts.next().ok_or("SUBTLE_CORE is empty")?);
             c.args(parts);
             c
         }
-        Err(_) => {
+        None => {
             let dir = app.path().resource_dir().map_err(|e| e.to_string())?;
             core_in(&dir)
         }

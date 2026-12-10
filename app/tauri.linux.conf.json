@@ -4,7 +4,7 @@
     "targets": ["appimage", "deb"],
     "linux": {
       "deb": {
-        "depends": ["libpulse0"],
+        "depends": ["libpulse0", "libgomp1"],
         "recommends": ["libvulkan1", "libglib2.0-bin", "xdg-utils"]
       }
     }

@@ -15,6 +15,12 @@ type Failure = Box<dyn std::error::Error>;
 
 /// Run `subtle-app capture ...`: the exit code.
 pub fn run(args: &[String]) -> i32 {
+    // Only for the core: started by launchd (`open --args capture ...`), another program's
+    // recording would pass for Subtle's, with the permissions Subtle was given.
+    if std::os::unix::process::parent_id() == 1 {
+        eprintln!("only Subtle's core records with this");
+        return 1;
+    }
     let done = match args {
         [list] if list == "list" => list_devices(),
         [kind, name] if kind == "speakers" || kind == "mic" => record(kind == "speakers", name),

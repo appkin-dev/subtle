@@ -22,7 +22,7 @@ class Keys:
 
     def paste(self, text: str) -> bool:
         """False: not typed, `text` is on the clipboard."""
-        if _run("wtype", "--", text):
+        if _run("wtype", "-", input=text):  # not as an argument, which every program could read
             return True
         if not _run("wl-copy", input=text):
             from .keys_x11 import Clipboard  # XWayland's, which the desktop shares

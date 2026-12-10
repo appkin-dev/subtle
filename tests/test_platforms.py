@@ -90,9 +90,9 @@ def test_wayland_leaves_the_text_on_the_clipboard_where_it_cannot_type(monkeypat
     from subtle import keys_wayland
 
     ran, works = [], {"wl-copy"}
-    monkeypatch.setattr(keys_wayland, "_run", lambda *c, input=None: ran.append(c) or c[0] in works)
+    monkeypatch.setattr(keys_wayland, "_run", lambda *c, input=None: ran.append((c, input)) or c[0] in works)
     keys = keys_wayland.Keys(None)
-    assert keys.paste("-n hi") is False and ran == [("wtype", "--", "-n hi"), ("wl-copy",)]
+    assert keys.paste("-n hi") is False and ran == [(("wtype", "-"), "-n hi"), (("wl-copy",), "-n hi")]
     works.add("wtype")
     assert keys.paste("hi") is True
 
