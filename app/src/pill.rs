@@ -58,6 +58,9 @@ fn draw(app: &AppHandle, message: &Value) -> tauri::Result<()> {
 /// Bottom centre of the screen the mouse is on.
 fn place(app: &AppHandle, window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let cursor = app.cursor_position()?;
+    // On a Mac it is in the main screen's pixels, and screens are looked up by points.
+    #[cfg(target_os = "macos")]
+    let cursor = cursor.to_logical::<f64>(app.primary_monitor()?.map_or(1.0, |main| main.scale_factor()));
     let monitor = match app.monitor_from_point(cursor.x, cursor.y)? {
         Some(monitor) => Some(monitor),
         None => app.primary_monitor()?,

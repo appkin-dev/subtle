@@ -184,7 +184,10 @@ class Dictation:
             result = self.run(pcm)
             untyped = result.pop("untyped") if result else None
             if result:
-                result["copied"] = not untyped and not self.paste(result["typed"])
+                try:
+                    result["copied"] = not untyped and not self.paste(result["typed"])
+                except Exception as e:  # what was said still shows, and is kept
+                    result["copied"], untyped = False, e
                 result["timings"]["total"] = _since(self.released)
                 result["summary"] = summary(result["timings"], result.pop("problem"))
             self.controller.emit("dictation", state="ready", result=result,

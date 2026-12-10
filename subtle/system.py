@@ -111,9 +111,9 @@ DISCRETE = 2 * GIB  # integrated graphics report a few hundred MB of their own m
 
 
 @functools.cache
-def gpu() -> tuple[str, int] | None:
-    """The graphics card with the most memory of its own: (name, bytes), from DXGI on
-    Windows. None without one (a software adapter does not count). Apple's chips share
+def gpu() -> tuple[str, int | None] | None:
+    """The graphics card with the most memory of its own: (name, bytes, or None where they are
+    not known), from DXGI on Windows. None without one (a software adapter does not count). Apple's chips share
     the Mac's memory: the two thirds of it Metal may take."""
     if sys.platform == "darwin":
         if platform.machine() != "arm64":
@@ -170,8 +170,9 @@ def _run(*command: str) -> str:
         return ""
 
 
-def _linux_gpu() -> tuple[str, int] | None:
-    """NVIDIA's driver tells its cards, the kernel AMD's."""
+def _linux_gpu() -> tuple[str, int | None] | None:
+    """NVIDIA's driver tells its cards, the kernel AMD's. Of Intel's cards, and NVIDIA's under the
+    open driver, nothing tells the memory: None."""
     found = []
     for line in _run("nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits").splitlines():
         name, _, mib = line.rpartition(",")
@@ -182,13 +183,23 @@ def _linux_gpu() -> tuple[str, int] | None:
             found.append(("AMD graphics", int(memory.read_text())))
         except (OSError, ValueError):
             pass
+    if not found:
+        for vendor in Path("/sys/class/drm").glob("card*/device/vendor"):
+            try:
+                maker = vendor.read_text().strip()
+            except OSError:
+                continue
+            if maker == "0x10de":
+                return "NVIDIA graphics", None
+            if maker == "0x8086" and vendor.parent.resolve().name != "0000:00:02.0":  # where the processor's own is
+                return "Intel Arc graphics", None
     return max(found, key=lambda card: card[1], default=None)
 
 
 def integrated_graphics() -> bool:
     """A computer with no graphics card of its own: integrated graphics, or none."""
     found = gpu()
-    return found is None or found[1] < DISCRETE
+    return found is None or (found[1] is not None and found[1] < DISCRETE)
 
 
 def preferred_languages() -> list[str]:

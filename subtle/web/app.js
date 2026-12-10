@@ -1006,7 +1006,7 @@ RENDER.welcome = () => {
   if (w.target === undefined) w.target = S.suggestedTarget ?? "";
   const strong = gpu && gpu.memory >= STRONG_GPU;
   const gemmaNote = strong ? `<span class="tag good">Recommended: ${esc(gpu.name)}, ${Math.round(gpu.memory / GB)} GB</span>`
-    : gpu && gpu.memory >= DISCRETE_GPU ? `<div class="about">${esc(gpu.name)} has ${Math.round(gpu.memory / GB)} GB: if Gemma does not fit there, it runs on the processor, a few seconds a sentence.</div>`
+    : gpu && (gpu.memory === null || gpu.memory >= DISCRETE_GPU) ? `<div class="about">${esc(gpu.name)}${gpu.memory ? ` has ${Math.round(gpu.memory / GB)} GB` : ""}: if Gemma does not fit there, it runs on the processor, a few seconds a sentence.</div>`
     : `<div class="about">No graphics card of its own here: it runs on the processor, a few seconds a sentence.</div>`;
   const choice = welcomeChoice;
   const providers = `<select id="welcome-provider">${S.providers.map((p) => `<option value="${esc(p.id)}" ${p.id === w.provider ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>`;

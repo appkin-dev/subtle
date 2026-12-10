@@ -5,11 +5,10 @@ play is the "monitor" of their output. Listed by pulsectl, read by libpulse's si
 from __future__ import annotations
 
 import ctypes
-import threading
 
 import numpy as np
 
-from .audio import Device, Downmixer
+from .audio import Capture, Device
 
 RECORD = 2          # PA_STREAM_RECORD
 FLOAT32LE = 5       # PA_SAMPLE_FLOAT32LE
@@ -66,38 +65,30 @@ def list_devices() -> tuple[list[Device], str | None, str | None]:
     return devices, speakers, mic
 
 
-class DeviceCapture:
-    def __init__(self, device: Device, on_pcm):
-        self.on_pcm = on_pcm
-        self.mix = Downmixer(device.channels, device.rate)
-        self.chunk = device.rate // 20 * device.channels  # 50 ms
-        size = self.chunk * 4
+class _Source:
+    def __init__(self, device: Device):
+        self.channels, self.rate = device.channels, device.rate
+        self.chunk = self.rate // 20 * self.channels  # 50 ms
         error = ctypes.c_int()
         self.pulse = _pulse().pa_simple_new(
             None, b"Subtle", RECORD, str(device.index).encode(), b"Recording",
-            ctypes.byref(_Spec(FLOAT32LE, device.rate, device.channels)), None,
-            ctypes.byref(_Buffer(DEFAULT, DEFAULT, DEFAULT, DEFAULT, size)), ctypes.byref(error))
+            ctypes.byref(_Spec(FLOAT32LE, self.rate, self.channels)), None,
+            ctypes.byref(_Buffer(DEFAULT, DEFAULT, DEFAULT, DEFAULT, self.chunk * 4)), ctypes.byref(error))
         if not self.pulse:
             raise RuntimeError(_pulse().pa_strerror(error.value).decode())
-        self.stopping = threading.Event()
-        self.thread = threading.Thread(target=self._run, name="capture", daemon=True)
 
-    def _run(self) -> None:
+    def read(self) -> np.ndarray | None:
         data = np.empty(self.chunk, np.float32)
-        error = ctypes.c_int()
-        while not self.stopping.is_set():
-            if _pulse().pa_simple_read(self.pulse, data.ctypes.data, data.nbytes, ctypes.byref(error)) < 0:
-                break  # the device is gone
-            if not self.stopping.is_set() and len(pcm := self.mix(data)):
-                self.on_pcm(pcm)
-        _pulse().pa_simple_free(self.pulse)  # here only: a read may be under way anywhere else
-
-    def start(self) -> None:
-        self.thread.start()
+        failed = _pulse().pa_simple_read(self.pulse, data.ctypes.data, data.nbytes, None) < 0
+        return None if failed else data  # the device is gone
 
     def stop(self) -> None:
-        self.stopping.set()
-        if self.thread.ident is None:  # never started
-            _pulse().pa_simple_free(self.pulse)
-        elif self.thread is not threading.current_thread():
-            self.thread.join(1)  # a device that gives nothing holds its read: it ends with the next chunk
+        pass  # a read ends with the next chunk
+
+    def close(self) -> None:
+        _pulse().pa_simple_free(self.pulse)
+
+
+class DeviceCapture(Capture):
+    Source = _Source
+    list_devices = staticmethod(list_devices)

@@ -9,7 +9,7 @@ mkdir -p build/installers
 # the core's libraries (its strip is too old for some), nor put second copies of them or the
 # system's Vulkan beside the shell's.
 docker run --rm -v "$PWD":/src -v subtle-linux-cargo:/usr/local/cargo/registry -v subtle-linux-target:/target \
-  -v subtle-linux-tools:/root/.cache -e CARGO_TARGET_DIR=/target -e APPIMAGE_EXTRACT_AND_RUN=1 -e NO_STRIP=1 \
+  -v subtle-linux-tools:/root/.cache -e CARGO_TARGET_DIR=/target -e APPIMAGE_EXTRACT_AND_RUN=1 -e NO_STRIP=1 -e PYTHONDONTWRITEBYTECODE=1 \
   -e LINUXDEPLOY_EXCLUDED_LIBRARIES="libvulkan*;libpython*;libggml*;libscipy*" \
   -w /src subtle-build-linux sh -c '
     trap "chown -R '"$(id -u):$(id -g)"' /src/app /src/build" EXIT

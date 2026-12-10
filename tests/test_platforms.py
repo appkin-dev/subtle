@@ -72,7 +72,7 @@ def test_an_x11_hotkey_is_grabbed_where_the_layout_has_the_letter_or_else_where_
     held = keys_x11.X.ControlMask | keys_x11.X.Mod1Mask
     assert keys._wanted() == {(47, held): "meeting"}
     keys.hotkeys.dictation.listening = True
-    assert keys._wanted() == {(47, held): "meeting", (9, keys_x11.X.AnyModifier): "cancel"}
+    assert keys._wanted() == {(47, held): "meeting", (9, 0): "cancel"}
     controller.hotkeys_paused = True  # the UI is recording a new one: only Escape
     assert list(keys._wanted().values()) == ["cancel"]
 
@@ -95,6 +95,13 @@ def test_wayland_leaves_the_text_on_the_clipboard_where_it_cannot_type(monkeypat
     assert keys.paste("-n hi") is False and ran == [(("wtype", "-"), "-n hi"), (("wl-copy",), "-n hi")]
     works.add("wtype")
     assert keys.paste("hi") is True
+    works.clear()
+    monkeypatch.setattr(keys_wayland.shutil, "which", lambda _: None)
+    with pytest.raises(RuntimeError, match="wl-clipboard"):  # never "copied" when it is not
+        keys.paste("hi")
+    said = []
+    keys_wayland.Keys(ns(controller=ns(set_keys_problem=said.append))).start()
+    assert said == [keys_wayland.COPIER]
 
 
 def test_the_graphics_card_with_the_most_memory_counts_on_linux(monkeypatch):
@@ -104,6 +111,31 @@ def test_the_graphics_card_with_the_most_memory_counts_on_linux(monkeypatch):
     assert system._linux_gpu() == ("NVIDIA GeForce RTX 4070 Ti", 12282 << 20)
     answers = ""
     assert system._linux_gpu() is None
+
+
+@linux_only
+def test_a_card_that_does_not_tell_its_memory_is_still_tried_for_the_language_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(system, "_run", lambda *c: "")
+
+    def card(maker, place):
+        device = tmp_path / "pci" / place
+        device.mkdir(parents=True)
+        (device / "vendor").write_text(f"{maker}\n")
+        (tmp_path / f"card{place[5:7]}").mkdir()
+        (tmp_path / f"card{place[5:7]}" / "device").symlink_to(device)
+
+    class Here(type(tmp_path)):
+        def glob(self, pattern):
+            return tmp_path.glob(pattern)
+
+    monkeypatch.setattr(system, "Path", Here)
+    system.gpu.cache_clear()
+    card("0x8086", "0000:00:02.0")  # in the processor
+    assert system._linux_gpu() is None and system.integrated_graphics()
+    card("0x8086", "0000:03:01.0")
+    system.gpu.cache_clear()
+    assert system._linux_gpu() == ("Intel Arc graphics", None) and not system.integrated_graphics()
+    system.gpu.cache_clear()
 
 
 def test_a_mac_names_its_languages_and_its_chip(monkeypatch):
@@ -211,3 +243,47 @@ def test_a_mac_records_through_the_shell(monkeypatch):
     assert abs(float(np.mean(np.concatenate(got)[2000:10000])) - 0.25) < 0.01
     with pytest.raises(RuntimeError, match="not connected"):
         audio_mac.DeviceCapture(devices[1], on_pcm)
+
+
+def test_a_recording_goes_on_when_its_device_ends(monkeypatch):
+    """AirPods change their format as a call starts: opened again. A headset unplugged: the default is."""
+    import numpy as np
+
+    from subtle import audio
+
+    headset, speakers = audio.Device("headset", "Headset", True, 1, 16000), audio.Device("out", "Out", True, 1, 16000)
+    opened, done = [], threading.Event()
+
+    class Source:
+        channels, rate = 1, 16000
+
+        def __init__(self, device):
+            if device is headset and len(opened) == 2:
+                raise RuntimeError("not connected")  # unplugged by now
+            opened.append(device.index)
+            self.frames = 2
+
+        def read(self):
+            self.frames -= 1
+            if self.frames < 0:  # the headset ends by itself
+                if len(opened) < 3:
+                    return None
+                done.set()
+            return np.full(800, 0.25, np.float32)
+
+        def stop(self):
+            pass
+
+        close = stop
+
+    class Capture(audio.Capture):
+        pass
+
+    Capture.Source = Source
+    Capture.list_devices = staticmethod(lambda: ([headset, speakers], "out", None))
+    monkeypatch.setattr(audio, "AGAIN_S", 0.01)
+    capture = Capture(headset, lambda pcm: None)
+    capture.start()
+    assert done.wait(5) and opened == ["headset", "headset", "out"]
+    capture.stop()
+    assert not capture.thread.is_alive()

@@ -23,12 +23,10 @@ CODES = {code: ord(letter) for code, letter in _ROWS.items()}
 CODES |= {code: 0x70 + i for i, code in enumerate(
     (122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90))}  # F1...F20
 CODES |= {49: 0x20, 53: 0x1B}  # space, Escape
-MODIFIERS = {54: (0x5B, Q.kCGEventFlagMaskCommand), 55: (0x5B, Q.kCGEventFlagMaskCommand),
-             56: (0x10, Q.kCGEventFlagMaskShift), 60: (0x10, Q.kCGEventFlagMaskShift),
-             58: (0x12, Q.kCGEventFlagMaskAlternate), 61: (0x12, Q.kCGEventFlagMaskAlternate),
-             59: (0x11, Q.kCGEventFlagMaskControl), 62: (0x11, Q.kCGEventFlagMaskControl)}
+MODIFIERS = {0x5B: Q.kCGEventFlagMaskCommand, 0x10: Q.kCGEventFlagMaskShift, 0x12: Q.kCGEventFlagMaskAlternate,
+             0x11: Q.kCGEventFlagMaskControl}
 OTHER = 0x1000                 # + a key code: a key no hotkey can have, which still counts as held
-V = 9
+V = 9                          # where V is, but on Dvorak and the like
 OURS = 0x53554254              # marks what we type, which the tap sees too
 PLAIN = {"public.utf8-plain-text", "public.utf16-plain-text", "public.utf16-external-plain-text",
          "NSStringPboardType", "com.apple.traditional-mac-plain-text", "public.plain-text"}
@@ -74,16 +72,20 @@ class Keys:
     def _event(self, proxy, kind, event, _):
         """None: the apps do not get it."""
         if kind in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
+            for vk in list(self.hotkeys.pressed):  # what came up meanwhile was not seen
+                self.hotkeys.up(vk)
             Q.CGEventTapEnable(self.tap, True)
             return event
         if Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) == OURS:
             return event
-        code = Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
+        # Every event says which modifiers are held: one let go of at the lock screen is not.
+        flags = Q.CGEventGetFlags(event)
+        for vk, flag in MODIFIERS.items():
+            if bool(flags & flag) != (vk in self.hotkeys.pressed):
+                (self.hotkeys.down if flags & flag else self.hotkeys.up)(vk)
         if kind == Q.kCGEventFlagsChanged:
-            if code in MODIFIERS:
-                vk, flag = MODIFIERS[code]
-                (self.hotkeys.down if Q.CGEventGetFlags(event) & flag else self.hotkeys.up)(vk)
             return event  # a modifier always reaches the apps: alone it does nothing there
+        code = Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
         vk = CODES.get(code, OTHER + code)
         swallow = self.hotkeys.down(vk) if kind == Q.kCGEventKeyDown else self.hotkeys.up(vk)
         return None if swallow else event
@@ -92,7 +94,10 @@ class Keys:
         """Type `text` into the focused window: through the clipboard (restored after) when
         it holds text or nothing, else as keys so an image on it survives. False: not
         allowed to type, `text` is on the clipboard."""
-        self.hotkeys.released.wait(2.0)  # the hotkey's own keys up
+        until = time.monotonic() + 2  # the hotkey's own keys up, or Cmd+V lands as Ctrl+Shift+Cmd+V
+        while (Q.CGEventSourceFlagsState(Q.kCGEventSourceStateCombinedSessionState) & sum(MODIFIERS.values())
+               and time.monotonic() < until):
+            time.sleep(0.02)
         with objc.autorelease_pool():
             board = NSPasteboard.generalPasteboard()
             if not Q.CGPreflightPostEventAccess():
@@ -105,8 +110,9 @@ class Keys:
                 return True
             old = board.stringForType_(NSPasteboardTypeString)
             _set(board, text)
+            v = _v()
             for down in (True, False):
-                _post(Q.CGEventCreateKeyboardEvent(None, V, down), Q.kCGEventFlagMaskCommand)
+                _post(Q.CGEventCreateKeyboardEvent(None, v, down), Q.kCGEventFlagMaskCommand)
             time.sleep(0.4)  # let the app read it before the old text comes back
             if old is not None:
                 _set(board, old)
@@ -116,6 +122,16 @@ class Keys:
 def _set(board, text: str) -> None:
     board.clearContents()
     board.setString_forType_(text, NSPasteboardTypeString)
+
+
+def _v() -> int:
+    """The key that, with Command, is V in the keyboard layout in use."""
+    for code in (V, *range(51)):
+        event = Q.CGEventCreateKeyboardEvent(None, code, True)
+        Q.CGEventSetFlags(event, Q.kCGEventFlagMaskCommand)
+        if Q.CGEventKeyboardGetUnicodeString(event, 4, None, None)[1].lower() == "v":
+            return code
+    return V  # a layout with no Latin letters: macOS takes Command's keys where they usually are
 
 
 def _type(text: str) -> None:

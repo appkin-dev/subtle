@@ -20,6 +20,9 @@ from .asr import MAX_GAIN, SAMPLE_RATE, SPEECH_LEVEL
 
 MAX_LAG = SAMPLE_RATE // 5  # meeting audio held back waiting for mic audio, at most
 MUTED_AFTER = 3 * SAMPLE_RATE  # exact zeros this long from a mic (a live one always hisses): muted
+AGAIN_S = 1  # a device that ended by itself is tried again this often
+
+
 @dataclass
 class Device:
     index: int | str  # what the system calls it
@@ -48,6 +51,60 @@ class Downmixer:
         live = rms > 0.1 * rms.max() if rms.max() > 0 else np.ones(self.channels, bool)
         mono = frames[:, live].mean(axis=1, dtype=np.float32)
         return self.resampler.resample_chunk(mono, last=last)
+
+
+class Capture:
+    """Reads a device on a thread of its own (Linux, the Mac). One that ends by itself, unplugged
+    or in a new format, is taken up again, or else the system's default in its place."""
+
+    Source = None       # Source(device): opens it. .channels, .rate; read() -> frames, None at its end;
+    #                     stop(): ends a read under way, if it can; close(), from the thread that reads
+    list_devices = None
+
+    def __init__(self, device: Device, on_pcm):
+        self.device = device
+        self.on_pcm = on_pcm
+        self.source = self.Source(device)
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="capture", daemon=True)
+
+    def _run(self) -> None:
+        while True:
+            mix = Downmixer(self.source.channels, self.source.rate)
+            while not self.stopping.is_set() and (frames := self.source.read()) is not None:
+                if not self.stopping.is_set() and len(pcm := mix(frames)):
+                    self.on_pcm(pcm)
+            self.source.close()
+            if not self._again():
+                return
+
+    def _again(self) -> bool:
+        while not self.stopping.wait(AGAIN_S):
+            try:
+                devices, speakers, mic = self.list_devices()
+            except Exception:  # the sound system itself restarts
+                continue
+            found = {d.index: d for d in devices}
+            for index in (self.device.index, speakers if self.device.loopback else mic):
+                if index in found:
+                    try:
+                        self.source = self.Source(found[index])
+                        return True
+                    except Exception as e:
+                        print(f"{found[index].label}: {e}")
+        return False
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        if self.thread.ident is None:  # never started
+            self.source.close()
+            return
+        self.source.stop()
+        if self.thread is not threading.current_thread():
+            self.thread.join(1)  # a device that gives nothing holds its read: it ends with the next chunk
 
 
 class SpeechLevel:

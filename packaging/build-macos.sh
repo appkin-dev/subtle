@@ -38,13 +38,13 @@ identity="${SUBTLE_SIGN_IDENTITY:--}"
 pinned() {  # a version or checksum the Linux image is built with too
   sed -n "s/^ARG $1=//p" packaging/linux.Dockerfile
 }
-tool() {  # tool COMMAND CRATE: cargo's, at the version the Linux image has
+tool() {  # tool COMMAND CRATE [OPTION]...: cargo's, at the version the Linux image has
   local version
   version="$(sed -n "s/.*$2@\([0-9.]*\).*/\1/p" packaging/linux.Dockerfile)"
-  [[ "$(cargo "$1" --version 2>/dev/null)" == *" $version" ]] || cargo install --locked "$2@$version"
+  [[ "$(cargo "$1" --version 2>/dev/null)" == *" $version" ]] || cargo install --locked "$2@$version" "${@:3}"
 }
 tool tauri tauri-cli
-tool about cargo-about
+tool about cargo-about --features cli
 
 case "$(uname -m)" in
   arm64) arch=arm64 ;;

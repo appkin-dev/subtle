@@ -91,7 +91,8 @@ Subtle says so: choose another in Settings.
   dictation and one for meetings. Give each a keyboard shortcut in your desktop's
   settings (GNOME: Settings → Keyboard → Custom Shortcuts). Dictation starts at
   the first press and ends at the second;
-- what you dictated goes to the clipboard: paste it with `Ctrl + V`. Where the
+- what you dictated goes to the clipboard: paste it with `Ctrl + V`. That takes
+  `wl-clipboard`: install it if Subtle says it is missing. Where the
   desktop allows it (Sway, Hyprland and others, not GNOME or KDE) and `wtype` is
   installed, it is typed;
 - a notification stands in for the pill.

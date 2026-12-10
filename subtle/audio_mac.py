@@ -9,19 +9,18 @@ import json
 import os
 import socket
 import tempfile
-import threading
 
 import numpy as np
 
 from . import system
-from .audio import Device, Downmixer
+from .audio import Capture, Device
 
 ANSWER_S = 20    # the shell connects at once; a list takes it moments
 ALLOW_S = 120    # a first recording waits for the user to allow it
 
 
 class _Sound:
-    """The shell's answer: a line of JSON, then what `read` gives, b"" once it has ended."""
+    """The shell's answer: a line of JSON (`head`), then what is in `file`."""
 
     def __init__(self, timeout: float, **asked):
         if system.tell_shell is None:
@@ -51,12 +50,6 @@ class _Sound:
             raise
         self.socket.settimeout(None)
 
-    def read(self, size: int) -> bytes:
-        try:
-            return self.file.read(size)
-        except (OSError, ValueError):  # closed here
-            return b""
-
     def close(self) -> None:
         try:
             self.socket.shutdown(socket.SHUT_RDWR)  # ends a read under way
@@ -79,26 +72,23 @@ def list_devices() -> tuple[list[Device], str | None, str | None]:
     return devices, default[True], default[False]
 
 
-class DeviceCapture:
-    def __init__(self, device: Device, on_pcm):
-        self.on_pcm = on_pcm
-        self.sound = _Sound(ALLOW_S, what="speakers" if device.loopback else "mic", name=device.name)
-        channels, rate = self.sound.head["channels"], self.sound.head["rate"]
-        self.mix = Downmixer(channels, rate)
-        self.chunk = rate // 20 * channels * 4  # 50 ms of float32
-        self.stopping = False
-        self.thread = threading.Thread(target=self._run, name="capture", daemon=True)
+class _Source(_Sound):
+    def __init__(self, device: Device):
+        super().__init__(ALLOW_S, what="speakers" if device.loopback else "mic", name=device.name)
+        self.channels, self.rate = self.head["channels"], self.head["rate"]
+        self.chunk = self.rate // 20 * self.channels * 4  # 50 ms of float32
 
-    def _run(self) -> None:
-        while len(data := self.sound.read(self.chunk)) == self.chunk and not self.stopping:
-            if len(pcm := self.mix(np.frombuffer(data, np.float32))):
-                self.on_pcm(pcm)
-
-    def start(self) -> None:
-        self.thread.start()
+    def read(self) -> np.ndarray | None:
+        try:
+            data = self.file.read(self.chunk)
+        except (OSError, ValueError):  # closed here
+            return None
+        return np.frombuffer(data, np.float32) if len(data) == self.chunk else None
 
     def stop(self) -> None:
-        self.stopping = True
-        self.sound.close()
-        if self.thread.ident is not None and self.thread is not threading.current_thread():
-            self.thread.join(1)
+        self.close()
+
+
+class DeviceCapture(Capture):
+    Source = _Source
+    list_devices = staticmethod(list_devices)

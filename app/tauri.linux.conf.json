@@ -5,7 +5,7 @@
     "linux": {
       "deb": {
         "depends": ["libpulse0", "libgomp1"],
-        "recommends": ["libvulkan1", "libglib2.0-bin", "xdg-utils"]
+        "recommends": ["libvulkan1", "libglib2.0-bin", "wl-clipboard", "xdg-utils"]
       }
     }
   }
