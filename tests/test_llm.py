@@ -374,7 +374,6 @@ def controller(tmp_path, monkeypatch):
     from subtle.controller import Controller
 
     monkeypatch.setattr(llm.catalog, "data_dir", lambda: tmp_path)
-    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData"))
     up = []
     monkeypatch.setattr(llm, "start", lambda progress: up.append(True))
     monkeypatch.setattr(llm, "stop", up.clear)

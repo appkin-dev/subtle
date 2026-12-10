@@ -20,17 +20,6 @@ NOTES = {"version": 1, "lang": "ru", "summary": "Бюджет утвердили
          "model": "gemma-3-4b", "created": "2026-12-01T10:06:00"}
 
 
-@pytest.fixture(autouse=True)
-def home(tmp_path, monkeypatch):
-    """The server's HOME: on Linux its data dir is HOME/.local/share/<app id>, seeded from here.
-    APPDATA and LOCALAPPDATA too point into it, so nothing here can reach a real Claude config."""
-    data = tmp_path / ".local" / "share" / "io.github.muspelheim.subtle"
-    monkeypatch.setattr(models, "data_dir", lambda: data)
-    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
-    return tmp_path
-
-
 def seed(access=True):
     store.create_session("2026-12-01_10-00-00", "meeting", "2026-12-01T10:00:00", "Subtle meeting", "/s/a")
     for sid, (at, speaker, text, tr) in enumerate([
@@ -53,7 +42,7 @@ def seed(access=True):
 def run(home, *messages):
     """Messages (dicts, or raw lines) through a fresh `python -m subtle.mcp`; its replies."""
     lines = [m if isinstance(m, str) else json.dumps(m, ensure_ascii=False) for m in messages]
-    env = {**{k: v for k, v in os.environ.items() if k != "XDG_DATA_HOME"}, "HOME": str(home), "PYTHONPATH": str(ROOT)}
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}  # HOME too is conftest's
     p = subprocess.run([sys.executable, "-P", "-m", "subtle.mcp"], input="\n".join(lines) + "\n",
                        capture_output=True, encoding="utf-8", env=env, timeout=30)
     assert p.returncode == 0, p.stderr
@@ -244,14 +233,14 @@ def test_bad_input(home):
 def test_no_database_yet(home):
     Settings().update({"claude_access": True})
     assert call(home, "list_meetings") == ("Subtle has not recorded any meetings yet.", True)
-    assert not (home / ".local" / "share" / "io.github.muspelheim.subtle" / "subtle.db").exists()  # read-only: it creates nothing
+    assert not (models.data_dir() / "subtle.db").exists()  # read-only: it creates nothing
 
 
 def test_reads_the_database_while_subtle_is_closed_without_changing_it(home):
     seed()
     store._conn.close()  # the app quits: its last connection folds the WAL into the file
     store._conn = None
-    db = home / ".local" / "share" / "io.github.muspelheim.subtle" / "subtle.db"
+    db = models.data_dir() / "subtle.db"
     before = db.read_bytes()
     assert "Привет" in text(home, "get_transcript", meeting="2026-12-01_10-00-00")
     assert db.read_bytes() == before
@@ -260,7 +249,7 @@ def test_reads_the_database_while_subtle_is_closed_without_changing_it(home):
 # ---- adding the server to Claude ------------------------------------------------------
 
 def test_add_to_claude_desktop_creates_merges_and_backs_up(home):
-    path = home / "AppData" / "Roaming" / "Claude" / "claude_desktop_config.json"
+    path = mcp.desktop_config()
     assert mcp.add_to_desktop() == {"path": str(path), "backup": None, "changed": True}
     entry = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["subtle"]
     assert entry == {"command": sys.executable, "args": ["-P", "-m", "subtle.mcp"], "env": {"PYTHONPATH": str(ROOT)}}
@@ -278,7 +267,7 @@ def test_add_to_claude_desktop_creates_merges_and_backs_up(home):
 
 
 def test_a_broken_claude_desktop_config_is_left_alone(home, monkeypatch):
-    path = home / "AppData" / "Roaming" / "Claude" / "claude_desktop_config.json"
+    path = mcp.desktop_config()
     path.parent.mkdir(parents=True)
     for broken, says in [('{"mcpServers": {', "is not valid JSON"), ('["a list"]', "is not a Claude Desktop config"),
                          ('{"mcpServers": []}', "is not a Claude Desktop config")]:
@@ -287,15 +276,17 @@ def test_a_broken_claude_desktop_config_is_left_alone(home, monkeypatch):
             mcp.add_to_desktop()
         assert path.read_text(encoding="utf-8") == broken
     assert sorted(p.name for p in path.parent.iterdir()) == ["claude_desktop_config.json"]
-    monkeypatch.delenv("APPDATA")
-    with pytest.raises(RuntimeError, match="unknown here"):
-        mcp.add_to_desktop()
+    if sys.platform != "darwin":
+        monkeypatch.delenv("APPDATA")
+        with pytest.raises(RuntimeError, match="unknown here"):
+            mcp.add_to_desktop()
 
 
 STORE = "Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/"  # the Store build's own %APPDATA%\Claude
 OTHER = '{"mcpServers": {"other": {"command": "npx"}}}'
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="Windows' folders")
 @pytest.mark.parametrize("layout, reads", [
     # Since 3.1623 the Store build's data is in Claude-Data, with a mark where it was.
     ({"Local/Claude-Data/claude_pzs8sxrjxfjjc/claude_desktop_config.json": OTHER,

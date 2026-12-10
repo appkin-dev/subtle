@@ -15,7 +15,6 @@ from fakes import choose
 @pytest.fixture(autouse=True)
 def data(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "data_dir", lambda: tmp_path)
-    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData"))
     return tmp_path
 
 

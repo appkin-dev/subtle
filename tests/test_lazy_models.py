@@ -84,7 +84,6 @@ def test_a_meeting_is_still_recorded_when_the_recognizer_cannot_load():
 def test_the_controller_loads_on_use_and_the_idle_time_frees_everything(loads, monkeypatch, tmp_path):
     from subtle.controller import Controller
 
-    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData"))
     stopped = []
     monkeypatch.setattr(llm, "stop", lambda: stopped.append(True))
     c = Controller()

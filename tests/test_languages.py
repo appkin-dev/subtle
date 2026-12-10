@@ -81,7 +81,6 @@ def test_the_preferred_languages_change_during_a_meeting(monkeypatch, tmp_path):
     from subtle.controller import Controller
 
     monkeypatch.setattr(models, "data_dir", lambda: tmp_path)
-    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData"))
     c = Controller()
     c.session = SimpleNamespace(asr=SimpleNamespace(language=None, preferred=[]))
     c.api_settings({"preferred_languages": RU_EN})

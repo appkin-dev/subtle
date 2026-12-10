@@ -13,6 +13,16 @@ def local_language_model():
 
 
 @pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    """No test reads or writes the data, or the Claude settings, of whoever runs it."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
+    return tmp_path
+
+
+@pytest.fixture(autouse=True)
 def nothing_opens(monkeypatch):
     """No test opens a browser, a mail app or a folder on the screen of whoever runs it.
     What it would have opened."""

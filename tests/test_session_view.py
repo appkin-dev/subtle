@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from subtle import controller, models, store
+from subtle import controller, mcp, models, store
 from subtle.controller import Controller
 
 from fakes import choose
@@ -13,7 +13,6 @@ from fakes import choose
 @pytest.fixture(autouse=True)
 def data(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "data_dir", lambda: tmp_path)
-    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData"))  # never a real Claude config
     return tmp_path
 
 
@@ -56,7 +55,7 @@ def test_claude_settings(data):
     assert json.loads((data / "settings.json").read_text(encoding="utf-8"))["claude_access"] is True
 
     setup = c.api_state()["claude"]
-    assert setup["desktop"] == str(data / "AppData" / "Claude" / "claude_desktop_config.json")
+    assert setup["desktop"] == str(mcp.desktop_config())
     assert setup["code"][0][1].startswith("claude mcp add subtle --scope user")
     result = c.api_add_to_claude_desktop()
     assert result["changed"] and "subtle" in json.loads(open(setup["desktop"], encoding="utf-8").read())["mcpServers"]
