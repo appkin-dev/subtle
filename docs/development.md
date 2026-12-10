@@ -140,6 +140,12 @@ To check a build on a Mac:
    shows at the bottom, TextEdit keeps the focus, the text lands in it.
 4. Close the window and click the icon in the Dock: it comes back. Quit from the
    menu bar's icon while a meeting records: the meeting is in History afterwards.
+5. Record a meeting with a headset that has a microphone as the output: what it
+   plays becomes text, not what its microphone hears. With AirPods as both, which
+   change their format as the microphone opens, both sides go on.
+6. Dictate with the Russian keyboard layout on, and with Dvorak: the text lands.
+7. Lock the screen with `Ctrl + Cmd + Q`, unlock it, and press `Shift + Space` in a
+   text field: it types a space, and dictation does not start.
 
 ## Updates and releases
 

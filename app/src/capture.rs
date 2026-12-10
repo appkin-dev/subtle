@@ -170,7 +170,8 @@ impl Recording {
             // AirPods change their output's format as their microphone opens: nothing tells of that a tap.
             if looked.elapsed() >= second {
                 looked = Instant::now();
-                if !format(&self.device, self.speakers).is_ok_and(|now| now == self.format) {
+                let same = |now: SupportedStreamConfig| now.config() == self.format.config();
+                if !format(&self.device, self.speakers).is_ok_and(same) {
                     break;
                 }
             }
