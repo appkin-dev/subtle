@@ -95,7 +95,8 @@ def run_core(args) -> int:
     the shell: {"type": "ready", "url", "settings", "status"} once it serves, then
     every "status" and "settings" event ({"type": "error", "message"} if it cannot
     start; "kind": "in_use" when something else holds what it needs), {"type": "idle", "idle", "id"} when asked, {"type": "check_updates"} when the
-    user asks for that, {"type": "pill"} with what the dictation indicator shows (overlay.py), {"type": "show"} when another launch wants the window. Its stdin,
+    user asks for that, {"type": "pill"} with what the dictation indicator shows (overlay.py), {"type": "sound"}
+    for a sound (audio_mac.py), {"type": "show"} when another launch wants the window. Its stdin,
     JSON lines from the shell: {"call": "toggle_meeting"}, {"call": "toggle_dictation"} (`subtle --dictate`), {"call": "idle", "id"} (may an
     update install now?), {"call": "update", "state"} (the
     shell's updater, shown in Settings), {"call": "quit"}; stdin closing (the shell is
@@ -123,14 +124,15 @@ def run_core(args) -> int:
     for fd in (1, 2):  # what native code prints goes to the log too, never onto the shell's pipe
         os.dup2(sys.stdout.fileno(), fd)
     try:
+        from . import system
         from .controller import Controller
         from .hotkeys import Hotkeys
         from .overlay import Overlay
         from .server import Server
-        from .system import claim_instance
 
+        system.tell_shell = send
         # One Subtle per user: a second (run.cmd) asks this one to show its window.
-        if not claim_instance(lambda: send({"type": "show"})):
+        if not system.claim_instance(lambda: send({"type": "show"})):
             send({"type": "error", "kind": "in_use", "message": "Another Subtle is running, or still saving "
                   "its last meeting: quit it (its tray icon, Quit) or wait a moment, and start again"})
             return 1

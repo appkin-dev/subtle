@@ -64,8 +64,6 @@ fn main() {
     let context = tauri::generate_context!();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        #[cfg(target_os = "macos")]
-        Some("capture") => std::process::exit(capture::run(&args[1..])),
         // The AppImage's MCP server: its core has no path of its own that lasts.
         #[cfg(unix)]
         Some("mcp") => {
@@ -166,10 +164,10 @@ fn start_core(app: &AppHandle) -> Result<(ChildStdout, JoinHandle<()>), String> 
             core_in(&dir)
         }
     };
-    // Itself: what a shortcut runs, and on a Mac what records. An AppImage's own path, not
-    // that of its contents, which are there only while it runs.
-    let appimage = if cfg!(target_os = "linux") { std::env::var_os("APPIMAGE") } else { None };
-    if let Some(shell) = appimage.or_else(|| std::env::current_exe().ok().map(Into::into)) {
+    // What a desktop's shortcut runs. An AppImage's own path, not that of its contents, which
+    // are there only while it runs.
+    #[cfg(target_os = "linux")]
+    if let Some(shell) = std::env::var_os("APPIMAGE").or_else(|| std::env::current_exe().ok().map(Into::into)) {
         command.env("SUBTLE_SHELL", shell);
     }
     command.arg("--core").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -229,6 +227,8 @@ fn read_core(app: AppHandle, stdout: ChildStdout, errors: JoinHandle<()>, hidden
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            Some("sound") => capture::answer(message),
             Some("pill") => pill::show(&app, message),
             Some("show") => show(&app), // another launch (run.cmd) asked for the window
             Some("check_updates") => shell.check_now.notify_one(),

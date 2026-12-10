@@ -6,7 +6,7 @@ import types
 
 import pytest
 
-from subtle import audio, mcp, overlay, system
+from subtle import mcp, overlay, system
 from subtle.controller import Controller
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="Linux's own libraries")
@@ -161,33 +161,41 @@ def test_the_window_is_told_why_hotkeys_do_not_work(tmp_path, monkeypatch):
     assert c.status()["keys_problem"] is None
 
 
-def test_a_mac_records_through_the_shell(monkeypatch, tmp_path):
-    """The shell stands in for itself: a list, then a format and samples until its stdin closes."""
-    if sys.platform == "win32":
-        pytest.skip("the stand-in is a script")
+@pytest.mark.skipif(sys.platform == "win32", reason="no such sockets there")
+def test_a_mac_records_through_the_shell(monkeypatch):
+    """Told on the core's stdout, the shell connects and answers: a list, or a format and samples."""
+    import json
+    import socket
+    import struct
+
     import numpy as np
 
     from subtle import audio_mac
 
-    shell = tmp_path / "shell"
-    shell.write_text(f"#!{sys.executable}\n" + r'''
-import json, struct, sys
-if sys.argv[1:] == ["capture", "list"]:
-    print(json.dumps([{"name": "Speakers", "loopback": True, "channels": 2, "rate": 16000, "default": True},
-                      {"name": "Mic", "loopback": False, "channels": 1, "rate": 16000, "default": True}]))
-elif sys.argv[1:] == ["capture", "speakers", "Speakers"]:
-    print(json.dumps({"channels": 2, "rate": 16000}))
-    sys.stdout.flush()
-    sys.stdout.buffer.write(struct.pack("<f", 0.25) * 2 * 16000)
-    sys.stdout.flush()
-    sys.stdin.read()
-else:
-    sys.exit("the device is not connected")
-''')
-    shell.chmod(0o755)
-    monkeypatch.setenv("SUBTLE_SHELL", str(shell))
+    closed = threading.Event()
+
+    def shell(message):
+        out = socket.socket(socket.AF_UNIX)
+        out.connect(message["to"])
+        if message["what"] == "list":
+            out.sendall(json.dumps([
+                {"name": "Headset", "loopback": True, "channels": 2, "rate": 16000, "default": True},
+                {"name": "Mic", "loopback": False, "channels": 1, "rate": 16000, "default": True}]).encode() + b"\n")
+        elif (message["what"], message["name"]) == ("speakers", "Headset"):
+            out.sendall(json.dumps({"channels": 2, "rate": 16000}).encode() + b"\n"
+                        + struct.pack("<f", 0.25) * 2 * 16000)
+            out.recv(1)  # until the core has had enough
+            closed.set()
+        else:
+            out.sendall(b'{"error": "the device is not connected"}\n')
+        out.close()
+
+    monkeypatch.setattr(system, "tell_shell", None)
+    with pytest.raises(RuntimeError, match="takes the Subtle app"):
+        audio_mac.list_devices()
+    monkeypatch.setattr(system, "tell_shell", lambda m: threading.Thread(target=shell, args=(m,), daemon=True).start())
     devices, speakers, mic = audio_mac.list_devices()
-    assert (speakers, mic) == ("speakers:Speakers", "mic:Mic") and [d.loopback for d in devices] == [True, False]
+    assert (speakers, mic) == ("speakers:Headset", "mic:Mic") and [d.loopback for d in devices] == [True, False]
     got, enough = [], threading.Event()
 
     def on_pcm(pcm):
@@ -199,7 +207,7 @@ else:
     capture.start()
     assert enough.wait(10)
     capture.stop()
-    assert capture.proc.returncode == 0 and abs(float(np.mean(np.concatenate(got)[2000:10000])) - 0.25) < 0.01
+    assert closed.wait(5) and not capture.thread.is_alive()
+    assert abs(float(np.mean(np.concatenate(got)[2000:10000])) - 0.25) < 0.01
     with pytest.raises(RuntimeError, match="not connected"):
         audio_mac.DeviceCapture(devices[1], on_pcm)
-    assert isinstance(devices[0], audio.Device)

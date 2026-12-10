@@ -1,12 +1,14 @@
 """The Mac's audio devices. What the Mac plays is read through a Core Audio tap, which takes
-native code and the app's own permissions: the shell does both (app/src/capture.rs), run as
-`<shell> capture`, and writes the sound to its stdout.
+native code and the app's own permissions: the shell does both (app/src/capture.rs). Asked
+for a sound, it connects to a socket of ours and sends it there.
 """
 
 from __future__ import annotations
 
 import json
-import subprocess
+import os
+import socket
+import tempfile
 import threading
 
 import numpy as np
@@ -14,21 +16,61 @@ import numpy as np
 from . import system
 from .audio import Device, Downmixer
 
+ANSWER_S = 20    # the shell connects at once; a list takes it moments
+ALLOW_S = 120    # a first recording waits for the user to allow it
 
-def _shell(*args: str) -> list[str]:
-    shell = system.shell()
-    if shell is None:
-        raise RuntimeError("Recording on a Mac takes the Subtle app: the core alone cannot")
-    return [shell, "capture", *args]
+
+class _Sound:
+    """The shell's answer: a line of JSON, then what `read` gives, b"" once it has ended."""
+
+    def __init__(self, timeout: float, **asked):
+        if system.tell_shell is None:
+            raise RuntimeError("Recording on a Mac takes the Subtle app: the core alone cannot")
+        with tempfile.TemporaryDirectory(prefix="subtle-") as folder:  # the user's alone
+            path = os.path.join(folder, "s")
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(path)
+                server.listen(1)
+                server.settimeout(ANSWER_S)
+                system.tell_shell({"type": "sound", "to": path, **asked})
+                try:
+                    self.socket, _ = server.accept()
+                except TimeoutError:
+                    raise RuntimeError("the sound did not start") from None
+        self.socket.settimeout(timeout)
+        self.file = self.socket.makefile("rb")
+        try:
+            self.head = json.loads(self.file.readline() or '{"error": "the sound did not start"}')
+            if isinstance(self.head, dict) and "error" in self.head:
+                raise RuntimeError(self.head["error"])
+        except TimeoutError:
+            self.close()
+            raise RuntimeError("the sound did not start: is Subtle allowed to record it?") from None
+        except BaseException:
+            self.close()
+            raise
+        self.socket.settimeout(None)
+
+    def read(self, size: int) -> bytes:
+        try:
+            return self.file.read(size)
+        except (OSError, ValueError):  # closed here
+            return b""
+
+    def close(self) -> None:
+        try:
+            self.socket.shutdown(socket.SHUT_RDWR)  # ends a read under way
+        except OSError:  # the shell has closed it
+            pass
+        self.socket.close()
 
 
 def list_devices() -> tuple[list[Device], str | None, str | None]:
-    """The default output and the microphones, and which are the defaults."""
-    out = subprocess.run(_shell("list"), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
-    if out.returncode:
-        raise RuntimeError(out.stderr.strip() or "the audio devices could not be listed")
+    """The outputs and the microphones, and which are the defaults."""
+    sound = _Sound(ANSWER_S, what="list")
+    sound.close()
     devices, default = [], {True: None, False: None}
-    for d in json.loads(out.stdout):
+    for d in sound.head:
         device = Device(f"{'speakers' if d['loopback'] else 'mic'}:{d['name']}", d["name"], d["loopback"],
                         d["channels"], d["rate"])
         devices.append(device)
@@ -40,23 +82,16 @@ def list_devices() -> tuple[list[Device], str | None, str | None]:
 class DeviceCapture:
     def __init__(self, device: Device, on_pcm):
         self.on_pcm = on_pcm
-        # It ends when its stdin closes, so with this process too, however that ends.
-        self.proc = subprocess.Popen(_shell("speakers" if device.loopback else "mic", device.name),
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        head = self.proc.stdout.readline()  # the format, once it records; nothing if it cannot
-        if not head:
-            why = self.proc.stderr.read().decode("utf-8", "replace").strip()
-            self.stop()
-            raise RuntimeError(why or "the recorder did not start")
-        head = json.loads(head)
-        self.mix = Downmixer(head["channels"], head["rate"])
-        self.chunk = head["rate"] // 20 * head["channels"] * 4  # 50 ms of float32
+        self.sound = _Sound(ALLOW_S, what="speakers" if device.loopback else "mic", name=device.name)
+        channels, rate = self.sound.head["channels"], self.sound.head["rate"]
+        self.mix = Downmixer(channels, rate)
+        self.chunk = rate // 20 * channels * 4  # 50 ms of float32
         self.stopping = False
         self.thread = threading.Thread(target=self._run, name="capture", daemon=True)
 
     def _run(self) -> None:
-        while len(data := self.proc.stdout.read(self.chunk)) == self.chunk:
-            if not self.stopping and len(pcm := self.mix(np.frombuffer(data, np.float32))):
+        while len(data := self.sound.read(self.chunk)) == self.chunk and not self.stopping:
+            if len(pcm := self.mix(np.frombuffer(data, np.float32))):
                 self.on_pcm(pcm)
 
     def start(self) -> None:
@@ -64,9 +99,6 @@ class DeviceCapture:
 
     def stop(self) -> None:
         self.stopping = True
-        self.proc.stdin.close()
-        try:
-            self.proc.wait(2)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.proc.wait()
+        self.sound.close()
+        if self.thread.ident is not None and self.thread is not threading.current_thread():
+            self.thread.join(1)

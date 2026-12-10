@@ -48,8 +48,11 @@ def wayland() -> bool:
     return sys.platform == "linux" and bool(os.environ.get("WAYLAND_DISPLAY"))
 
 
+tell_shell = None  # tell_shell(message): to the shell (app/), when this is its core (__main__.run_core)
+
+
 def shell() -> str | None:
-    """The program Subtle is started by (the shell, app/), which it says as it starts the core."""
+    """The shell's program, which it says as it starts the core (Linux)."""
     return os.environ.get("SUBTLE_SHELL")
 
 
