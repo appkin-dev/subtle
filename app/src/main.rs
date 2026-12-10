@@ -228,7 +228,11 @@ fn read_core(app: AppHandle, stdout: ChildStdout, errors: JoinHandle<()>, hidden
                 }
             }
             #[cfg(target_os = "macos")]
-            Some("sound") => capture::answer(message),
+            Some("sound") => {
+                if let Some(core) = shell.child.lock().unwrap().as_ref() {
+                    capture::answer(core.id(), message);
+                }
+            }
             Some("pill") => pill::show(&app, message),
             Some("show") => show(&app), // another launch (run.cmd) asked for the window
             Some("check_updates") => shell.check_now.notify_one(),

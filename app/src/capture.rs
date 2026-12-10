@@ -11,6 +11,7 @@
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{sync_channel, Receiver};
 
@@ -22,9 +23,13 @@ type Failure = Box<dyn std::error::Error>;
 /// Sound as it comes; None: there will be no more.
 type Chunks = Receiver<Option<Vec<f32>>>;
 
-pub fn answer(message: Value) {
+/// `core`: its process.
+pub fn answer(core: u32, message: Value) {
     std::thread::spawn(move || {
         let Ok(mut out) = UnixStream::connect(message["to"].as_str().unwrap_or("")) else { return };
+        if listener(&out) != Some(core) {
+            return eprintln!("sound: another program is in the core's place");
+        }
         let name = message["name"].as_str().unwrap_or("");
         let done = match message["what"].as_str() {
             Some("list") => list_devices().and_then(|found| Ok(writeln!(out, "{found}")?)),
@@ -37,6 +42,19 @@ pub fn answer(message: Value) {
         }
         let _ = out.shutdown(Shutdown::Both); // pass_on's thread holds it too
     });
+}
+
+/// The process that listens on this socket, as the system knows it.
+fn listener(socket: &UnixStream) -> Option<u32> {
+    extern "C" {
+        fn getsockopt(socket: i32, level: i32, option: i32, value: *mut i32, length: *mut u32) -> i32;
+    }
+    const SOL_LOCAL: i32 = 0; // <sys/un.h>
+    const LOCAL_PEERPID: i32 = 2;
+    let (mut pid, mut length) = (0i32, size_of::<i32>() as u32);
+    // SAFETY: the descriptor is open, and an i32 is what this option fills.
+    let failed = unsafe { getsockopt(socket.as_raw_fd(), SOL_LOCAL, LOCAL_PEERPID, &mut pid, &mut length) };
+    (failed == 0).then_some(pid as u32)
 }
 
 fn name(device: &Device) -> Result<String, Failure> {
