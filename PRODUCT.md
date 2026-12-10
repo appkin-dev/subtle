@@ -6,7 +6,7 @@
 
 web
 
-The interface is a web page the Python core serves on 127.0.0.1, shown in a desktop window by a Tauri shell (`app/`). It is a desktop app: tray, global hotkeys, autostart, installers. Windows ships first; macOS and Linux come next. The owner has a Mac and tests macOS builds by hand.
+The interface is a web page the Python core serves on 127.0.0.1, shown in a desktop window by a Tauri shell (`app/`). It is a desktop app: tray, global hotkeys, autostart, installers. Windows ships first; macOS and Linux are built too (docs/development.md) and ship with the next release. The owner has a Mac and tests macOS builds by hand.
 
 ## Users
 
@@ -116,7 +116,7 @@ Gemma 4 E4B in llama.cpp does translation, polishing and notes.
 - no cloud speech API, ever;
 - no cloud LLM except the user's own API key (BYOK) or an agent CLI the user is signed in to (Claude Code, Codex: run unmodified, headless, on their own plan), opt-in: the first start's welcome asks, with the local model (Gemma) preselected, and nothing big downloads before it is answered ("Later" chooses none);
 - every part Subtle ships must be under a licence compatible with GPL-3.0 (MIT, BSD, Apache-2.0, MPL-2.0, LGPL and the like; not GPL-2.0-only); models are downloaded, not shipped, and keep their own terms;
-- the LGPL parts (FFmpeg's ffmpeg.exe, built audio-only without GPL parts by `packaging/ffmpeg.sh`; python-soxr with libsoxr; pynput, shipped as its .py files) stay replaceable, and the installer carries their source and every notice in `legal\` (`packaging/build-windows.sh`). The site's licences page waits in `docs/site-licenses/` until the owner publishes it.
+- the LGPL parts (FFmpeg's ffmpeg, built audio-only without GPL parts by `packaging/ffmpeg.sh`; python-soxr with libsoxr; pynput and python-xlib, shipped as their .py files) stay replaceable, and the installers carry their source and every notice in `legal` (`packaging/legal.sh`). The site's licences page waits in `docs/site-licenses/` until the owner publishes it.
 
 **Undecided:**
 - code signing for Windows and macOS;

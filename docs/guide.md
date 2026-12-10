@@ -4,16 +4,29 @@ Everything the [README](../README.md) leaves out: the first start, where your da
 
 ## Install and the first start
 
-Subtle is for Windows only for now: there are no macOS or Linux builds.
+**Download** (the link always gives the latest version):
 
-**Download:**
-[Subtle-x64-setup.exe](https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe)
-(about 50 MB). It always gives the latest version.
+- Windows:
+  [Subtle-x64-setup.exe](https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe)
+  (about 50 MB);
+- Linux:
+  [Subtle-amd64.AppImage](https://updates.subtle.appkin.dev/latest/Subtle-amd64.AppImage)
+  (about 140 MB);
+- Mac with Apple silicon:
+  [Subtle-arm64.dmg](https://updates.subtle.appkin.dev/latest/Subtle-arm64.dmg);
+  with an Intel processor:
+  [Subtle-x64.dmg](https://updates.subtle.appkin.dev/latest/Subtle-x64.dmg).
+
+The Linux and Mac ones come with the first version released for them; until then
+they can be [built from source](development.md#installers). What differs there is
+under [On Linux](#on-linux) and [On a Mac](#on-a-mac): the rest of this guide
+speaks of Windows.
 
 You need:
 
-- Windows 10 or Windows 11, 64-bit (x64);
-- ideally a graphics card with Vulkan: the language model takes about 3 GB of
+- Windows 10 or Windows 11, 64-bit (x64); or Linux, 64-bit x86, as new as
+  Ubuntu 22.04, with PulseAudio or PipeWire; or macOS 14.6 or later;
+- ideally a graphics card with Vulkan (any Mac with Apple silicon will do): the language model takes about 3 GB of
   its memory, speech recognition about 1.6 GB. Without one everything runs on
   the processor, more slowly (see "Speed and hardware");
 - about 7 GB of disk for the models;
@@ -62,6 +75,48 @@ could not be installed.
 
 More help (microphone and call audio, the graphics card, hotkeys) is on
 [subtle.appkin.dev/support](https://subtle.appkin.dev/support/).
+
+### On Linux
+
+Make the AppImage executable (`chmod +x`) and run it. It updates itself, so keep
+it where you may write. The `.deb` (with the releases on GitHub) is for Debian 12,
+Ubuntu 22.04 and later, and does not update itself.
+
+**Under X11** everything works as on Windows. If another app already has a hotkey,
+Subtle says so: choose another in Settings.
+
+**Under Wayland** no app may hear keys meant for another or type into it, so:
+
+- the hotkeys are yours to add: Settings → Hotkeys shows two commands, one for
+  dictation and one for meetings. Give each a keyboard shortcut in your desktop's
+  settings (GNOME: Settings → Keyboard → Custom Shortcuts). Dictation starts at
+  the first press and ends at the second;
+- what you dictated goes to the clipboard: paste it with `Ctrl + V`. Where the
+  desktop allows it (Sway, Hyprland and others, not GNOME or KDE) and `wtype` is
+  installed, it is typed;
+- a notification stands in for the pill.
+
+The tray icon on GNOME takes the AppIndicator extension, which Ubuntu has. Without
+it, open Subtle again to get its window back.
+
+Your data is in `~/.local/share/io.github.muspelheim.subtle`.
+
+### On a Mac
+
+Open the disk image and drag Subtle onto Applications. If macOS does not let it
+open, allow it in System Settings → Privacy & Security. It then asks for three
+permissions, each when it first needs it:
+
+- **Microphone:** your voice in meetings and dictation;
+- **System Audio Recording:** what the others say. Without it a meeting records
+  your voice only;
+- **Accessibility:** the hotkeys, and typing what you dictated.
+
+The language model runs on the graphics of Apple silicon, on the processor of an
+Intel Mac. Where this guide says `Ctrl + V`, it is `⌘V`; the hotkeys are the
+same keys (`Ctrl + Shift + Space`).
+
+Your data is in `~/Library/Application Support/io.github.muspelheim.subtle`.
 
 ### Where your data is
 
@@ -319,8 +374,8 @@ before and after guessing words and choosing threads (below):
   that memory is the limit, and more threads (efficiency cores above all) only
   slow it down.
 - Intel integrated graphics run the language model slower than the processor,
-  so without a graphics card (per DXGI: no adapter with 2 GB of memory of its
-  own) Subtle starts it on the processor right away. On a laptop without a
+  so without a graphics card (no adapter with 2 GB of memory of its own)
+  Subtle starts it on the processor right away. On a laptop without a
   graphics card the "Word for word" style without translation needs no
   language model: the text arrives in ~1 s.
 

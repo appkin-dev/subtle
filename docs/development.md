@@ -4,12 +4,20 @@ Running it from source, the tests, the installers, updates and releases, and the
 
 ## Running it
 
-You need Windows 10/11 and Python 3.12 (`py install 3.12`). Clone the
+On Windows 10/11, with Python 3.12 (`py install 3.12`): clone the
 repository and start `run.cmd`. On the first start (and after
 `requirements.txt` changes) it installs the dependencies into
 `%LOCALAPPDATA%\subtle\venv`, then opens the window. The rest is as for the
 installed app ("Install and the first start" in the [guide](guide.md), from the first start on): the models download, the
 data goes to the same folder, and the app does not update itself.
+
+On Linux and the Mac the window is the shell's (`app/`): build the app ("Installers"
+below), or run the core alone and open its page in a browser (on a Mac that records
+nothing: the shell does):
+
+```
+pip install -r requirements.txt && python -m subtle --browser
+```
 
 ## Console mode
 
@@ -34,9 +42,9 @@ Rust shell, the build image and the actions, minor and patch versions in one
 PR per ecosystem. It proposes a package version only once it is 7 days old (a
 major one 30), an image or action version after 7 days whatever it is;
 security updates come at once. `.github/workflows/dependabot.yml` checks such
-a PR on Linux (`python -m pytest tests` without PyAudioWPatch, which is
-Windows-only, and `cargo check` of the shell) and merges nothing: the owner
-merges once the check passes. The build image is not checked there, and an
+a PR on Linux (`python -m pytest tests`, and `cargo check` of the shell) and
+merges nothing: the owner merges once the check passes. The build images are
+not checked there, and an
 update does not check the Windows build: releasing a version does. Nothing
 else runs on GitHub.
 
@@ -52,9 +60,25 @@ stderr) and, if a newer version is out, offers to install it: the next version
 mends a broken one. Development builds (debug, or `SUBTLE_CORE`) do not
 update.
 
-1. **The core** is built on its own OS: `python packaging/build_core.py`
-   (Python 3.12) → `build/core/subtle-core/`. For Windows, with Python on
-   Windows.
+What differs between systems is in a file of each: `subtle/audio_*.py` (recording),
+`subtle/keys_*.py` (hotkeys and typing) and `subtle/system.py`. Off Windows the
+shell draws the dictation pill (`app/src/pill.rs`, told what to show by the core's
+`pill` lines), and on a Mac it records too (`app/src/capture.rs`), since the
+permissions are the app's.
+
+Every build puts an FFmpeg of its own in the core (`packaging/ffmpeg.sh`: under the
+LGPL, audio reading only, no GPL parts) and assembles `build/legal/`
+(`packaging/legal.sh`), which is installed beside the core: `LICENSE.txt` (the
+GPL 3.0 from `LICENSE` with Subtle's notice), `THIRD-PARTY-NOTICES.txt` (FFmpeg,
+the core's Python part by the build's dist-info, the Rust crates by `cargo about`,
+the downloaded models), the LGPL/GPL texts and the source of the LGPL parts
+(FFmpeg, python-soxr with libsoxr; pynput on Windows and python-xlib on Linux are
+in the core as their own `.py` files).
+
+### Windows
+
+1. **The core**, with Python 3.12 on Windows: `python packaging/build_core.py`
+   → `build/core/subtle-core/`.
 2. **The shell and the installer** are built in Docker; nothing is installed
    on the machine:
 
@@ -63,17 +87,10 @@ update.
    packaging/build-windows.sh     # → build/installers/Subtle_<version>_x64-setup.exe
    ```
 
-   On the way the image builds `ffmpeg.exe` (`packaging/ffmpeg.sh`: FFmpeg
-   under the LGPL, audio reading only, no GPL parts), and `build-windows.sh`
-   puts it in the core and in `build/ffmpeg/` (the Files page takes it from
-   there under `run.cmd`, or ffmpeg from PATH) and assembles `build/legal/`,
-   the installer's `legal\`: `LICENSE.txt` (the GPL 3.0 from `LICENSE` with
-   Subtle's notice), `THIRD-PARTY-NOTICES.txt` (FFmpeg, the core's Python part
-   by the build's dist-info, the Rust crates by `cargo about`, the downloaded
-   models), the LGPL/GPL texts and the source of the LGPL parts (FFmpeg,
-   python-soxr with libsoxr; pynput is in the core as its own `.py` files).
+   `ffmpeg.exe` goes to `build/ffmpeg/` too: the Files page takes it from
+   there under `run.cmd`, or ffmpeg from PATH.
 
-   Windows: `Subtle_<version>_x64-setup.exe` installs for the current user
+   `Subtle_<version>_x64-setup.exe` installs for the current user
    into `%LOCALAPPDATA%\Subtle`; the data goes to
    `%LOCALAPPDATA%\io.github.muspelheim.subtle` (on the first start the old
    `%LOCALAPPDATA%\subtle` moves there, except the venv for `run.cmd`). Until
@@ -84,6 +101,45 @@ update.
    update) and erases `core\` entirely, so no files of the previous version
    stay beside the new ones. It erases it only if it really is Subtle's
    (`core\subtle-core.exe`).
+
+### Linux
+
+All of it in Docker, on Ubuntu 22.04: what is built there runs on any Linux as new
+or newer (glibc 2.35).
+
+```
+docker build -f packaging/linux.Dockerfile -t subtle-build-linux packaging
+packaging/build-linux.sh       # → build/installers/Subtle_<version>_amd64.AppImage and .deb
+```
+
+It replaces the core in `build/core/subtle-core` with Linux's.
+
+### Mac
+
+On a Mac, for its own kind of processor. It takes Xcode's command line tools
+(`xcode-select --install`), [Rust](https://rustup.rs) and
+[uv](https://docs.astral.sh/uv):
+
+```
+packaging/build-macos.sh       # → build/installers/Subtle_<version>_<arch>.dmg and .app.tar.gz
+```
+
+Without a Developer ID certificate (`SUBTLE_SIGN_IDENTITY`, and
+`SUBTLE_NOTARY_PROFILE` for Apple to notarize it) the app is signed ad hoc: it runs
+on the Mac that built it, others stop it until they are told otherwise, and
+**macOS forgets its permissions with every build**: remove Subtle from Privacy &
+Security → Accessibility and add it again.
+
+To check a build on a Mac:
+
+1. Open the `.dmg`, drag Subtle onto Applications, start it.
+2. Start a meeting and play any video: macOS asks for the microphone and for system
+   audio; with both allowed, stop, start again, and what plays and what you say
+   become text (yours under "Me").
+3. Allow Accessibility. In TextEdit hold `Ctrl + Shift + Space` and speak: the pill
+   shows at the bottom, TextEdit keeps the focus, the text lands in it.
+4. Close the window and click the icon in the Dock: it comes back. Quit from the
+   menu bar's icon while a meeting records: the meeting is in History afterwards.
 
 ## Updates and releases
 
@@ -118,14 +174,16 @@ To release a version: raise `version` in `app/tauri.conf.json` and
 packaging/release.sh 0.4.0
 ```
 
-The script builds the core on Windows and the installer in Docker, both from
-what is committed (`git archive HEAD`), not from the working folder, signs the
-installer and publishes it through `infra/subtle/publish.sh`. It asks for the
+The script builds the core on Windows, its installer and Linux's packages in Docker,
+all from what is committed (`git archive HEAD`), not from the working folder, signs
+them and publishes them through `infra/subtle/publish.sh`. For the Mac, build the
+same commit there first and put the files (`.dmg`, `.app.tar.gz`, `.commit`) into
+`build/mac/` here; without them the version is not for the Mac. It asks for the
 key's password at the very start and checks it with a test signature before
 building. Then `packaging/github-release.sh` tags the commit `v<version>`,
 pushes the tag (Settings → About → Source code leads there) and makes the
-[GitHub release](https://github.com/muspelheim/subtle/releases): the installer,
-its `.sig` and `SHA256SUMS`, with the commits since the last release as notes.
+[GitHub release](https://github.com/muspelheim/subtle/releases): every system's
+files, their `.sig` and `SHA256SUMS`, with the commits since the last release as notes.
 With `--no-publish` it stops after signing, in `build/release/<version>/`; then
 `infra/subtle/publish.sh <version> build/release/<version>` and
 `packaging/github-release.sh <version>` publish it.

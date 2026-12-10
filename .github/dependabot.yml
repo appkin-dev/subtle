@@ -35,11 +35,14 @@ updates:
       cargo-minor-patch:
         update-types: [minor, patch]
 
-  # packaging/build.Dockerfile, the image the installers are built in.
+  # The images the installers are built in (packaging/*.Dockerfile). Ubuntu stays as it is:
+  # what is built on a newer one does not run on an older.
   - package-ecosystem: docker
     directory: /packaging
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: ubuntu
     cooldown:
       default-days: 7
 

@@ -1,13 +1,14 @@
 """The third-party notices of what PyInstaller put in the core: Python itself, the
 bootloader, and every distribution a collected module or file comes from, each with
 its licence texts as the distribution ships them. Called by subtle-core.spec after
-COLLECT, in the build venv (on Windows, where the core is built), so the texts are the
-ones of the exact versions bundled. build-windows.sh puts the file into the installer's
+COLLECT, in the build venv (on the system the core is for), so the texts are the
+ones of the exact versions bundled. legal.sh puts the file into the installer's
 THIRD-PARTY-NOTICES.txt.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -51,10 +52,11 @@ def licence_texts(dist: metadata.Distribution) -> list[tuple[str, str]]:
 
 
 def notices(analysis) -> str:
-    out = ["PYTHON PARTS OF THE CORE (core\\)", RULE, ""]
-    python_licence = Path(sys.base_prefix) / "LICENSE.txt"
-    out += [f"Python {sys.version.split()[0]}, with the libraries its Windows build includes", ""]
-    out += [python_licence.read_text(encoding="utf-8", errors="replace").strip() if python_licence.is_file()
+    out = ["PYTHON PARTS OF THE CORE (the core folder)", RULE, ""]
+    python_licence = next((p for p in (Path(sys.base_prefix) / "LICENSE.txt", Path(os.__file__).parent / "LICENSE.txt")
+                           if p.is_file()), None)
+    out += [f"Python {sys.version.split()[0]}, with the libraries its build includes", ""]
+    out += [python_licence.read_text(encoding="utf-8", errors="replace").strip() if python_licence
             else "Python Software Foundation License Version 2: https://docs.python.org/3/license.html", "", RULE, ""]
     for dist in distributions(top_levels(analysis)):
         meta = dist.metadata
@@ -65,10 +67,10 @@ def notices(analysis) -> str:
             out.append(f"Licence: {licence}")
         if url := next((u for u in urls if u), None):
             out.append(url)
-        if meta["Name"].lower() == "pynput":
-            out.append("Shipped as its source files, in core\\_internal\\pynput: you may change or replace them.")
+        if folder := {"pynput": "pynput", "python-xlib": "Xlib"}.get(meta["Name"].lower()):
+            out.append(f"Shipped as its source files, in core/_internal/{folder}: you may change or replace them.")
         if meta["Name"].lower() == "soxr":
-            out.append("Its source, with libsoxr's, is in sources\\ beside this file.")
+            out.append("Its source, with libsoxr's, is in sources/ beside this file.")
         for name, text in licence_texts(dist):
             out += ["", f"[{name}]", text]
         out += ["", RULE, ""]

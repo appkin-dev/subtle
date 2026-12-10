@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x
 ARG FFMPEG=9.1
 ARG FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 COPY ffmpeg.sh /usr/local/bin/ffmpeg.sh
-RUN sh /usr/local/bin/ffmpeg.sh "$FFMPEG" "$FFMPEG_SHA256" /opt/ffmpeg
+RUN sh /usr/local/bin/ffmpeg.sh "$FFMPEG" "$FFMPEG_SHA256" /opt/ffmpeg windows
 # Third-party notices for the shell's Rust crates (packaging/about.toml, about.hbs).
 RUN cargo binstall --no-confirm --locked cargo-about@0.9.3
 # The source of python-soxr with libsoxr (LGPL), which the core ships compiled: offered beside it.

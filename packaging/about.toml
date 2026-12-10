@@ -1,4 +1,4 @@
-# cargo-about: the licences of the Windows shell's Rust crates (build-windows.sh).
+# cargo-about: the licences of the shell's Rust crates (legal.sh).
 # Tried in this order when a crate offers a choice.
 accepted = [
     "MIT",
@@ -16,6 +16,6 @@ accepted = [
     "BSL-1.0",
     "MPL-2.0",
 ]
-targets = ["x86_64-pc-windows-msvc"]
+targets = ["x86_64-pc-windows-msvc"]  # legal.sh puts the one it is run for here
 # The shell itself (publish = false) is Subtle's own, under the GPL in LICENSE.
 private = { ignore = true }

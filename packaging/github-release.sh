@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Puts one released version of Subtle on GitHub: the tag v<VERSION> on the commit it was built
-# from, pushed, and a GitHub release with the signed installer, its signature and SHA256SUMS.
+# from, pushed, and a GitHub release with each system's files, their signatures and SHA256SUMS.
 #
 #   packaging/github-release.sh VERSION
 #
 # release.sh runs it after publishing to updates.subtle.appkin.dev; run it by hand for a version
-# built with --no-publish and published later. The installer and its .sig come from
+# built with --no-publish and published later. The files come from
 # build/release/VERSION, as release.sh left them; the commit from the tag, if there is one, or
 # else from build/release/VERSION/commit, which release.sh writes. Settings › About › Source code
-# opens the tag, so it must be the very commit the installer was built from.
+# opens the tag, so it must be the very commit they were built from.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -38,7 +38,21 @@ git push --quiet origin "refs/tags/$tag"
 
 gh release view "$tag" >/dev/null 2>&1 && fail "GitHub already has the release $tag"
 
-(cd "$out" && sha256sum "$(basename "$setup")" >SHA256SUMS)
+files=("$out/Subtle_${version}"_*)
+(cd "$out" && for file in "Subtle_${version}"_*; do [[ "$file" == *.sig ]] || sha256sum "$file"; done >SHA256SUMS)
+download() {  # download FILE TEXT: a line about it, if this version has it
+  if [[ -f "$out/$1" ]]; then
+    printf -- '- **[%s](https://github.com/muspelheim/subtle/releases/download/%s/%s)** %s\n' "$1" "$tag" "$1" "$2"
+  fi
+}
+mac="macOS 14.6 or later: drag it onto Applications. If macOS does not let it open, allow it in System Settings › Privacy & Security."
+downloads="$(
+  download "Subtle_${version}_x64-setup.exe" "for Windows 10 or 11, 64-bit. The installer is not code-signed yet: if SmartScreen stops it, click More info, then Run anyway."
+  download "Subtle_${version}_arm64.dmg" "for a Mac with Apple silicon, $mac"
+  download "Subtle_${version}_x64.dmg" "for an Intel Mac, $mac"
+  download "Subtle_${version}_amd64.AppImage" "for Linux, 64-bit (Ubuntu 22.04, or as new): make it executable and run it."
+  download "Subtle_${version}_amd64.deb" "for Ubuntu 22.04 or Debian 12 and later. It does not update itself."
+)"
 previous="$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)"
 if [[ -n "$previous" ]]; then
   changes="$(git log --reverse --format='- %s' "$previous..$tag")"
@@ -46,14 +60,18 @@ else
   changes="- The first release on GitHub."
 fi
 notes="$(cat <<EOF
-**Download [Subtle_${version}_x64-setup.exe](https://github.com/muspelheim/subtle/releases/download/$tag/Subtle_${version}_x64-setup.exe)** for Windows 10 or 11, 64-bit. The installer is not code-signed yet: if SmartScreen stops it, click More info, then Run anyway. Subtle already installed updates itself to this version.
+## Download
 
-The \`.sig\` is the updater's signature of the installer, by the key in \`app/updater.pub\`; \`SHA256SUMS\` holds its SHA-256. The source of this version is this tag.
+$downloads
+
+Subtle already installed updates itself to this version.
+
+Each \`.sig\` is the updater's signature of that file, by the key in \`app/updater.pub\`; \`SHA256SUMS\` holds the files' SHA-256. The source of this version is this tag.
 
 ## Changes
 
 $changes
 EOF
 )"
-gh release create "$tag" "$setup" "$setup.sig" "$out/SHA256SUMS" \
+gh release create "$tag" "${files[@]}" "$out/SHA256SUMS" \
   --verify-tag --latest --title "Subtle $version" --notes "$notes"
