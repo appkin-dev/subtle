@@ -10,6 +10,7 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -24,6 +25,9 @@ use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Wind
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+#[cfg(target_os = "macos")]
+mod capture;
+mod pill;
 mod update;
 
 /// Saving a meeting at Quit takes seconds: wait this long for the core.
@@ -57,13 +61,37 @@ struct Shell {
 }
 
 fn main() {
+    let context = tauri::generate_context!();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        #[cfg(target_os = "macos")]
+        Some("capture") => std::process::exit(capture::run(&args[1..])),
+        // The AppImage's MCP server: its core has no path of its own that lasts.
+        #[cfg(unix)]
+        Some("mcp") => {
+            use std::os::unix::process::CommandExt;
+            let dir = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default());
+            let error = match dir {
+                Ok(dir) => core_in(&dir).arg("mcp").exec().to_string(),
+                Err(e) => e.to_string(),
+            };
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        _ => {}
+    }
     // "Subtle", the name run.cmd's Run entry had: enabling replaces that one.
     let autostart = tauri_plugin_autostart::Builder::new().app_name("Subtle").args(["--hidden"]);
     #[cfg(target_os = "macos")]
     let autostart = autostart.macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent);
     let app = tauri::Builder::default()
-        // First: a second launch only shows this one's window.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show(app)))
+        // First: a second launch only shows this one's window, or is a shortcut of the
+        // user's desktop (Wayland, where Subtle cannot have hotkeys of its own).
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| match args.get(1).map(String::as_str) {
+            Some("--dictate") => send(app, json!({"call": "toggle_dictation"})),
+            Some("--meeting") => send(app, json!({"call": "toggle_meeting"})),
+            _ => show(app),
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(autostart.build())
         .plugin(tauri_plugin_updater::Builder::new().pubkey(update::PUBKEY.trim()).build())
@@ -92,15 +120,32 @@ fn main() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Subtle could not start");
     app.run(|_app, event| {
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            return show(_app); // a click on its icon in the Dock
+        }
         // The window is hidden, never closed, so this is a quit the shell did not
         // ask for (the OS signing out): only `app.exit` ends the shell.
         if let RunEvent::ExitRequested { code: None, api, .. } = event {
             api.prevent_exit();
         }
     });
+}
+
+/// The packaged core.
+fn core_in(resources: &Path) -> Command {
+    let name = if cfg!(windows) { "subtle-core.exe" } else { "subtle-core" };
+    let mut command = Command::new(resources.join("core").join(name));
+    // An AppImage's libraries are for the window: the core would give them to the graphics
+    // driver, which needs the system's.
+    if let (Some(appdir), Ok(paths)) = (std::env::var_os("APPDIR"), std::env::var("LD_LIBRARY_PATH")) {
+        let rest: Vec<&str> = paths.split(':').filter(|p| !p.is_empty() && !Path::new(p).starts_with(&appdir)).collect();
+        command.env("LD_LIBRARY_PATH", rest.join(":"));
+    }
+    command
 }
 
 /// The core's command: the packaged one next to the shell, or `SUBTLE_CORE`
@@ -114,11 +159,15 @@ fn start_core(app: &AppHandle) -> Result<(ChildStdout, JoinHandle<()>), String> 
             c
         }
         Err(_) => {
-            let name = if cfg!(windows) { "subtle-core.exe" } else { "subtle-core" };
             let dir = app.path().resource_dir().map_err(|e| e.to_string())?;
-            Command::new(dir.join("core").join(name))
+            core_in(&dir)
         }
     };
+    // Itself: what a shortcut runs, and on a Mac what records. An AppImage's own path, not
+    // that of its contents, which are there only while it runs.
+    if let Some(shell) = std::env::var_os("APPIMAGE").or_else(|| std::env::current_exe().ok().map(Into::into)) {
+        command.env("SUBTLE_SHELL", shell);
+    }
     command.arg("--core").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -176,6 +225,7 @@ fn read_core(app: AppHandle, stdout: ChildStdout, errors: JoinHandle<()>, hidden
                     }
                 }
             }
+            Some("pill") => pill::show(&app, message),
             Some("show") => show(&app), // another launch (run.cmd) asked for the window
             Some("check_updates") => shell.check_now.notify_one(),
             Some("error") => {

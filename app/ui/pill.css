@@ -1,0 +1,14 @@
+/* As subtle/overlay.py draws it on Windows. */
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; cursor: default; user-select: none; }
+body { display: grid; place-items: center; font: 14px/1 system-ui, sans-serif; color: rgb(232 235 239); }
+#pill { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 16px; border-radius: 20px; box-sizing: border-box;
+  background: rgb(24 26 30 / .93); border: 1px solid rgb(255 255 255 / .12); white-space: nowrap; max-width: 100%; }
+#text { overflow: hidden; text-overflow: ellipsis; }
+#detail { color: rgb(154 161 169); font-variant-numeric: tabular-nums; }
+#detail:empty { display: none; }
+#icon { display: inline-flex; align-items: center; gap: 2px; min-width: 14px; height: 24px; justify-content: center; }
+.listening #icon i { width: 2.5px; border-radius: 2px; background: rgb(211 62 33); }
+.working #icon i { width: 5px; height: 5px; border-radius: 50%; background: rgb(154 161 169); }
+.working #icon i.lit { background: rgb(232 235 239); }
+.done #icon::after { content: "✓"; color: rgb(92 198 144); font-weight: 700; }
+.error #icon::after { content: "!"; width: 14px; height: 14px; border-radius: 50%; background: rgb(240 160 64); color: rgb(24 26 30); font: 700 11px/14px system-ui, sans-serif; text-align: center; }

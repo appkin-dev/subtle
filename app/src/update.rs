@@ -8,7 +8,8 @@
 //! Settings. A version that could not be installed is not tried again by itself
 //! ("Check now" does), and when the core does not start the shell offers a newer
 //! version, which may mend it (`newer`, `install_now`). Development builds (debug,
-//! or a core from `SUBTLE_CORE`) never update themselves.
+//! or a core from `SUBTLE_CORE`) never update themselves, nor does Linux's .deb: its
+//! files are the system's, and it would take root.
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -32,6 +33,8 @@ fn off() -> Option<&'static str> {
         Some("this build has no update key")
     } else if cfg!(debug_assertions) || std::env::var_os("SUBTLE_CORE").is_some() {
         Some("a development build does not update itself")
+    } else if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() {
+        Some("only the AppImage updates itself: install newer packages from https://github.com/muspelheim/subtle/releases")
     } else {
         None
     }
@@ -144,8 +147,12 @@ pub async fn install_now(app: &AppHandle, mut update: Update) -> String {
 /// Where to get the installer by hand.
 const MANUALLY: &str = if cfg!(windows) {
     ", or install it from https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe"
+} else if cfg!(target_os = "linux") {
+    ", or download it from https://updates.subtle.appkin.dev/latest/Subtle-amd64.AppImage"
+} else if cfg!(target_arch = "aarch64") {
+    ", or install it from https://updates.subtle.appkin.dev/latest/Subtle-arm64.dmg"
 } else {
-    ""
+    ", or install it from https://updates.subtle.appkin.dev/latest/Subtle-x64.dmg"
 };
 
 /// A version whose install failed, and why ({"version", "message"}): the restart

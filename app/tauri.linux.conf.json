@@ -1,6 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["deb"]
+    "targets": ["appimage", "deb"],
+    "linux": {
+      "deb": {
+        "depends": ["libpulse0"],
+        "recommends": ["libvulkan1", "libglib2.0-bin", "xdg-utils"]
+      }
+    }
   }
 }
