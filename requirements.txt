@@ -1,4 +1,4 @@
-transcribe-cpp==0.5.2
+transcribe-cpp==0.6.0
 numpy==2.5.5
 soxr==1.2.0
 PyAudioWPatch==0.2.12.9
