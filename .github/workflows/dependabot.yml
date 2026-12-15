@@ -66,8 +66,8 @@ jobs:
         with:
           workspaces: app
           save-if: ${{ github.event_name == 'workflow_dispatch' }}
-      # The shell bundles the core from build/core/subtle-core, and Tauri's
-      # build script stops when that folder is missing.
-      - run: mkdir -p build/core/subtle-core
+      # The shell bundles the core and its legal notices. Tauri checks that
+      # both resource directories exist even for cargo check.
+      - run: mkdir -p build/core/subtle-core build/legal
       - run: cargo check --locked
         working-directory: app
