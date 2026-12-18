@@ -91,7 +91,7 @@ windows = { version = "0.62", features = [
 # Hotkeys and typing where Windows' own hook is not there.
 tauri-plugin-global-shortcut = "2"
 arboard = "3"
-enigo = "0.5"
+enigo = "0.6"
 
 # What the Mac plays and its microphones (src/capture.rs), and its GPU.
 [target.'cfg(target_os = "macos")'.dependencies]
