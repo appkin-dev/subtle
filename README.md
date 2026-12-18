@@ -11,7 +11,7 @@ never leaves your PC.
 >
 > ⌨ **Tell Marta I'll send her the report on Thursday morning.**
 
-![Subtle's Dictation page: Spanish speech typed as polished English, with the time each step took](landing/assets/img/dictation.webp)
+![Write and dictate in the same editor with a Russian draft and an editable English result](docs/images/writing.png)
 
 **[Download for Windows](https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe)** · [all releases](https://github.com/muspelheim/subtle/releases) · [subtle.appkin.dev](https://subtle.appkin.dev) · free and open source (GPL-3.0)
 
@@ -32,18 +32,41 @@ never leaves your PC.
 
 ## Also in the box
 
+- **Write & dictate.** Choose one output language, style and set of instructions for
+  typing and speech. Combine both in a draft and press `Ctrl + Enter` to rewrite it.
+  In other apps the dictation hotkey produces the finished text immediately.
 - **Calls, live.** Zoom, Teams or Meet: every line appears as text with your
   translation under it and the speakers labelled, so you can keep up without
   asking them to repeat.
 - **Notes that write themselves.** A few seconds after the call: the summary,
   the decisions, what you promised and what they promised. Click any item to
   jump to that moment in the recording.
+- **Meeting summary and replies.** Follow a running recap while people talk.
+  Turn on **Suggest replies** for two translated answers or ways to continue
+  after you speak. Review open questions in History after the call.
 - **Ask Claude about your meetings.** Turn on access over MCP, then ask "What
   did we decide about the release?" in Claude Desktop or Claude Code.
 - **Files.** Drop in an interview or a recorded call and get a transcript with
   speakers and a translation, at the best quality.
 
+<details>
+<summary>Suggested replies during a call, recording review and language settings</summary>
+
+![A translated question and two possible replies with Russian translations](docs/images/replies.png)
+![A saved recording with the summary, open question and reply drafts](docs/images/reply-review.png)
+![Live summary, reply language and translation settings](docs/images/replies-settings.png)
+
+</details>
+
 ![A call in Subtle: each English line with its Spanish translation below](landing/assets/img/meeting.webp)
+
+<details>
+<summary>Shared writing preferences and language model settings</summary>
+
+![Shared language, style and custom instructions above a dictated draft](docs/images/voice.png)
+![Settings for choosing languages and where the language model runs](docs/images/writing-settings.png)
+
+</details>
 
 ## Get it
 

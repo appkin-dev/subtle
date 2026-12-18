@@ -1,8 +1,8 @@
 """Dictation: hold the hotkey, speak, let go, and the text is typed where the cursor is.
 
-Styles: "polish" has the language model write what was said as clean text in the
-dictation language (grammar fixed, fillers and false starts gone, translated in the
-same pass); "exact" types the words as said, translated literally if need be.
+Outside the editor, apply the shared output language, style and instructions.
+Inside Draft, send the original words straight to the editor so the user can
+combine speech and typing before rewriting the whole draft once.
 
 Text that had to be translated is never typed untranslated: without the language
 model (none chosen, still downloading, failing) it goes to the history only, and
@@ -26,7 +26,7 @@ from difflib import SequenceMatcher
 
 import numpy as np
 
-from . import languages, llm, models as catalog, rules, store
+from . import languages, llm, models as catalog, rules, store, writing
 from .asr import SAMPLE_RATE, transcribe
 from .cleanup import clean
 from .translate import translate
@@ -117,6 +117,8 @@ class Dictation:
         self.mic = None             # the device being listened to
         self.chunks: list[np.ndarray] = []
         self.busy = False
+        self.capture_id = 0
+        self.to_draft = False
         self.released = 0.0         # when the hotkey let go: the wait is timed from here
 
     @property
@@ -144,10 +146,20 @@ class Dictation:
                 self.capture = None
                 self.controller.emit("dictation", state="ready", error=f"Microphone: {e}")
                 return
-        self.controller.emit("dictation", state="listening")
+            self.capture_id += 1
+            self.to_draft = False
+        self.controller.emit("dictation", state="listening", capture_id=self.capture_id)
         # Load what it needs while the user speaks: after the models were unloaded,
         # that is seconds the user would otherwise wait after letting go.
         threading.Thread(target=self.controller.prepare_dictation, daemon=True).start()
+
+    def route_to_draft(self, capture_id: int) -> bool:
+        """Only the focused editor may claim the current recording, before release."""
+        with self.lock:
+            if not self.listening or capture_id != self.capture_id:
+                return False
+            self.to_draft = True
+            return True
 
     def _heard(self, pcm: np.ndarray) -> None:
         self.chunks.append(pcm)
@@ -185,12 +197,13 @@ class Dictation:
             untyped = result.pop("untyped") if result else None
             if result:
                 try:
-                    result["copied"] = not untyped and not self.paste(result["typed"])
+                    result["copied"] = not untyped and not self.to_draft and not self.paste(result["typed"])
                 except Exception as e:  # what was said still shows, and is kept
                     result["copied"], untyped = False, e
                 result["timings"]["total"] = _since(self.released)
                 result["summary"] = summary(result["timings"], result.pop("problem"))
-            self.controller.emit("dictation", state="ready", result=result,
+            delivery = {"draft": result} if self.to_draft and result else {"result": result}
+            self.controller.emit("dictation", state="ready", **delivery,
                                  note=None if result else "Nothing heard",
                                  error=f"Not typed: {untyped}" if untyped else None)
             if result and self.controller.settings["keep_dictations"]:
@@ -229,13 +242,17 @@ class Dictation:
         if not text:
             return None
         untyped = None
-        try:
-            typed, problem = self.typed(text, lang, timings)
-        except Untyped as e:  # kept in the history, typed nowhere
-            typed, problem, untyped = "", "not typed", str(e)
+        if self.to_draft:
+            typed, problem, style, target = text, None, "exact", None
+        else:
+            style, target = settings["dictation_style"], settings["dictation_target"]
+            try:
+                typed, problem = self.typed(text, lang, timings)
+            except Untyped as e:  # kept in the history, typed nowhere
+                typed, problem, untyped = "", "not typed", str(e)
         return {"heard": heard, "text": text, "typed": typed, "lang": lang,
-                "at": datetime.now().isoformat(timespec="milliseconds"), "style": settings["dictation_style"],
-                "target": settings["dictation_target"] or None, "timings": timings, "problem": problem,
+                "at": datetime.now().isoformat(timespec="milliseconds"), "style": style,
+                "target": target or None, "timings": timings, "problem": problem,
                 "untyped": untyped}
 
     def typed(self, text: str, lang: str | None, timings: dict) -> tuple[str, str | None]:
@@ -249,13 +266,17 @@ class Dictation:
             if translating:
                 raise Untyped(llm.NOT_CHOSEN)
             return text, None
-        if settings["dictation_style"] == "polish" or translating:
+        style = settings["dictation_style"]
+        if style != "exact" or translating:
             self._start_llm(timings)
         problem = None
-        if settings["dictation_style"] == "polish":
+        custom = bool(settings["writing_instructions"].strip())
+        if style != "exact" or (translating and custom):
             self._step("Polishing")
             start = time.monotonic()
             try:
+                if style != "polish" or custom:
+                    return writing.rewrite(text, settings.snapshot(), spoken=True), None
                 return polish(text, lang, target), None
             except llm.Unavailable as e:  # it could not translate either
                 if translating:

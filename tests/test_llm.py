@@ -85,6 +85,7 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(llm, "runtime", lambda progress: exe)
     monkeypatch.setattr(llm.catalog, "ensure", lambda spec, progress: tmp_path / spec.file)
     monkeypatch.setattr(llm.catalog, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(llm, "integrated_graphics", lambda: False)  # a graphics card, whatever this computer has
     yield tmp_path
     llm.stop()
 

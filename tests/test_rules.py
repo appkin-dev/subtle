@@ -251,7 +251,7 @@ def test_a_rule_added_mid_meeting_applies_to_the_next_sentence():
 class FakeController:
     def __init__(self, **settings):
         self.settings = {"dictation_language": None, "dictation_target": "en", "dictation_style": "polish",
-                         "vocabulary": [], "replacements": [], "preferred_languages": [], **settings}
+                         "writing_instructions": "", "vocabulary": [], "replacements": [], "preferred_languages": [], **settings}
         self.events = []
         self.models = FakeModels()
 

@@ -1,6 +1,7 @@
 models/
 __pycache__/
 .pytest_cache/
+.venv/
 *.mp4
 *Zone.Identifier
 build/

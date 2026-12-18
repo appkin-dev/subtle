@@ -95,7 +95,8 @@ def test_a_switched_off_pill_stays_down_and_other_events_are_ignored():
 class FakeController:
     def __init__(self, **settings):
         self.settings = {"dictation_language": None, "dictation_target": "en", "dictation_style": "polish",
-                         "vocabulary": [], "replacements": [], "preferred_languages": [], "keep_dictations": False, **settings}
+                         "writing_instructions": "", "vocabulary": [], "replacements": [], "preferred_languages": [],
+                         "keep_dictations": False, **settings}
         self.events = []
         self.models = FakeModels()
         self.llm_started = 0

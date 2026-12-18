@@ -51,7 +51,7 @@ You need:
    and a dictation is pasted only if it needs no translation. Everything
    together takes ~5 GB of graphics memory. The empty meeting page shows how
    to try it without a call (any video with speech, and Start) and the
-   dictation key; the Dictation page has a box to try dictation in.
+   dictation key. Try it inside **Write & dictate**.
 4. **A meeting:** choose the spoken language (for a meeting in one language
    that is more accurate than Auto) and the translation language, then press
    **Start** or `Ctrl + Alt + M` from any app.
@@ -150,6 +150,34 @@ rmdir /s /q "%LOCALAPPDATA%\io.github.muspelheim.subtle"   # models, settings, r
 rmdir /s /q "%LOCALAPPDATA%\subtle"                       # the venv for run.cmd
 ```
 
+## Write & dictate
+
+Choose **Output language**, **Style** and optional **Custom instructions** once.
+They apply to both typed drafts and dictation in other apps. **Spoken language**
+only controls speech recognition. The default output is polished English.
+Choose **Concise**, **Professional** or **Friendly** to change the tone.
+**Word for word** translates literally. With **Original language** it keeps
+your text unchanged and requires no language model.
+
+Type or paste into **Draft**. To add speech, focus the draft and use the
+dictation hotkey (`Ctrl + Shift + Space` unless you changed it; under Wayland,
+your shortcut).
+Your original words appear at the cursor. **Insert** does the same for a
+recent dictation. Press **Ctrl + Enter** to process the whole draft once
+(up to 4,000 characters). You can edit the result before choosing **Copy**.
+**Clear** removes both texts.
+
+In another app, the hotkey applies the same preferences immediately and types
+the result at the cursor; under Wayland it goes to the clipboard where the
+desktop does not let Subtle type ([On Linux](#on-linux)).
+On upgrade, an explicitly saved dictation choice takes precedence over an
+editor preference for the same field.
+
+Typed drafts have no history. Voice recordings follow **Keep dictations**.
+An external provider or CLI receives the text and any applicable instructions
+and vocabulary when you rewrite a draft or use the hotkey for model-assisted
+dictation outside the editor.
+
 ## How it works
 
 ```
@@ -217,13 +245,49 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
 - **Text clean-up** as in Handy: "uh, um, hmm", their Russian counterparts and
   repeated words are dropped.
 
+## Translation and suggested replies
+
+Set **Translate to** on **Meeting** to Russian or another language. The original
+stays above its translation. **Files** follows this choice unless you pick a
+separate target there. Choose **Off** to keep just the transcript. A file can
+start translating even if the local model has been unloaded.
+
+Open **Settings → Meeting summary and replies** to choose **Live summary**
+and **Suggest replies** separately.
+The link at the bottom of **Meeting** opens the same settings. Choose the
+language to speak in **Reply in** and the one you read in **Summary and
+translations**. The defaults are English for drafts and the transcript's
+translation language for reading, falling back to Russian when translation is off.
+
+- **Live summary** updates a short recap from the previous summary and up to
+  ten recent finished lines. It works even without a question. Subtle waits
+  briefly for a pause and also checks during continuous speech. The previous
+  summary stays visible while the next update or final notes are being written.
+- **Suggest replies** offers two answers with translations when someone asks
+  for your input. When your microphone is the last speaker, **Ways to continue**
+  gives two possible next sentences in your own voice. Copy a draft or dismiss
+  both without losing the summary. Subtle never sends a reply on your behalf.
+- **After a call or file**, open **History** to see a summary and drafts for up
+  to three requests that are still open. Click a time to see the original line.
+  For an older recording or a new language, use **Review recording** or
+  **Redo review**. Check the context before using a draft. Speaker identification
+  can be uncertain, especially in imported audio without a separate mic track.
+- **Privacy and cost.** Suggestions are off by default. The recap defaults to
+  on with local Gemma or when suggestions are enabled. Both features share one
+  extra request per update. An API or CLI receives recent text and the previous
+  recap, or the summary and open questions for review, even if transcript
+  translation is off. Its usual charges or plan limits apply. Live drafts are
+  temporary. After-call suggestions stay with the notes in Subtle, separate
+  from the transcript, Markdown export and the notes shared over MCP.
+
 ## After a meeting
 
 - **Notes** are written by the same Gemma 4 a few seconds after **Stop**: the
   summary, decisions, "I promised", "promised to me" (who, and by when) and
   open questions. Every item has a time: a click opens that place in the
   recording. Your promises are taken only from your own sentences (the
-  microphone track). A recording under a minute gets them only when you ask.
+  microphone track). A recording under a minute gets them only when you ask
+  or have enabled reply suggestions.
   The notes are saved in `notes.md` beside the recording
   and can be redone with a button.
 - **History and search.** Search works in Russian and English, over the
@@ -288,11 +352,11 @@ In **Settings → Language model** you can choose, instead of Gemma on the
 computer, an API with your own key: Anthropic (Claude), OpenAI, Google Gemini,
 OpenRouter or any OpenAI-compatible server at an address (Ollama, LM Studio:
 they need no key). Everything Gemma did then goes through the API: meeting and
-file translation, dictation translation and polishing, notes. Gemma is then
+file translation, dictation translation and polishing, writing and notes. Gemma is then
 neither downloaded nor loaded, and all of it works where Gemma does not
-(macOS, Linux, weak hardware).
+(weak hardware, or a processor llama.cpp has no build for).
 
-- **What is sent.** The text of each request (a sentence, a dictation, a
+- **What is sent.** The text of each request (a sentence, a dictation, a draft, a
   transcript for notes) goes to the chosen provider, on its terms and at your
   cost. The audio never does: recognition always runs on the computer.
 - **The key** is kept in `api_keys.json` in the data folder, apart from
@@ -313,7 +377,7 @@ neither downloaded nor loaded, and all of it works where Gemma does not
   untranslated, with the reason in the status. A dictation is pasted
   untranslated, as spoken, only if no translation was needed; otherwise it is
   not pasted (untranslated text in someone else's window is worse than
-  nothing), it stays in the history on the Dictation page, and the pill says
+  nothing), it stays in **Recent dictations** under **Write & dictate**, and the pill says
   why. The same happens while Gemma is downloading.
 
 ## Settings
@@ -322,10 +386,12 @@ neither downloaded nor loaded, and all of it works where Gemma does not
 | --- | --- |
 | Meeting hotkey | `Ctrl + Alt + M` (start/stop in the background) |
 | Dictation | `Ctrl + Shift + Space`, hold (or "Toggle" mode); Esc cancels |
-| Translation of meetings and files / of dictation | asked on the first start / English |
+| Translation of meetings / files / dictation | asked on the first start / same as meetings / English |
+| Reply suggestions / reply language | off / English |
+| Live summary | on with local Gemma or enabled suggestions |
 | Vocabulary | terms for the final model (Zloud, AJI, names) |
 | Corrections | phrase replacement rules, added from your edits |
-| Dictation style | Polished (well-formed text) or Word for word |
+| Writing and dictation style | Polished by default, Concise, Professional, Friendly or Word for word |
 | Dictation pill | on |
 | Hotkeys in full-screen apps | off: in a game, a full-screen video or a presentation the keys go to them |
 | Keep dictations | on: the text word for word and as pasted, the audio, the step times |
@@ -402,7 +468,7 @@ before and after guessing words and choosing threads (below):
   graphics card, there is no mark, although the processor does most of the
   work.
 - The dictation history grows without limit: the audio takes ~2 MB a minute
-  of speech. "Keep recordings" does not touch it; the Dictation page has a
+  of speech. "Keep recordings" does not touch it. **Write & dictate** has a
   button to clear it.
 - Headphones are better: with speakers the microphone hears the meeting a
   second time, and it reaches recognition twice (the echo is not taken for
