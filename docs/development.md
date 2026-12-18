@@ -125,7 +125,8 @@ packaging/build-macos.sh       # → build/installers/Subtle_<version>_<arch>.dm
 ```
 
 Without a Developer ID certificate (`SUBTLE_SIGN_IDENTITY`, and
-`SUBTLE_NOTARY_PROFILE` for Apple to notarize it) the app is signed ad hoc: it runs
+`SUBTLE_NOTARY_PROFILE` for Apple to notarize it, with `SUBTLE_NOTARY_KEYCHAIN` if
+the profile is not in the default keychain) the app is signed ad hoc: it runs
 on the Mac that built it, others stop it until they are told otherwise, and
 **macOS forgets its permissions with every build**: remove Subtle from Privacy &
 Security → Accessibility and add it again.

@@ -17,6 +17,8 @@
 # codesigning). Without one the app is signed ad hoc: for yourself, and macOS asks for its
 # permissions again after each build. SUBTLE_NOTARY_PROFILE names the notary service's
 # password in the keychain (xcrun notarytool store-credentials): then Apple notarizes it.
+# SUBTLE_NOTARY_KEYCHAIN is the keychain that holds it, if not the default one (which is
+# locked over ssh): a path, unlocked before the build.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -104,7 +106,9 @@ ln -s /Applications "$stage/Applications"
 hdiutil create -volname Subtle -srcfolder "$stage" -ov -format UDZO "$out/$name.dmg"
 if [[ "$identity" != - ]]; then codesign --force --sign "$identity" --timestamp "$out/$name.dmg"; fi
 if [[ -n "${SUBTLE_NOTARY_PROFILE:-}" ]]; then
-  xcrun notarytool submit "$out/$name.dmg" --keychain-profile "$SUBTLE_NOTARY_PROFILE" --wait
+  notary=(--keychain-profile "$SUBTLE_NOTARY_PROFILE")
+  if [[ -n "${SUBTLE_NOTARY_KEYCHAIN:-}" ]]; then notary+=(--keychain "$SUBTLE_NOTARY_KEYCHAIN"); fi
+  xcrun notarytool submit "$out/$name.dmg" "${notary[@]}" --wait
   xcrun stapler staple "$out/$name.dmg"
   xcrun stapler staple "$app"
 fi
