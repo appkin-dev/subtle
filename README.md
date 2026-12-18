@@ -13,7 +13,7 @@ never leaves your PC.
 
 ![Write and dictate in the same editor with a Russian draft and an editable English result](docs/images/writing.png)
 
-**[Download for Windows](https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe)** · [all releases](https://github.com/appkin-dev/subtle/releases) · [subtle.appkin.dev](https://subtle.appkin.dev) · free and open source (GPL-3.0)
+**Download for [Windows](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe), [Mac](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-arm64.dmg) (Apple silicon) or [Linux](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.AppImage)** · [all releases](https://github.com/appkin-dev/subtle/releases) · [subtle.appkin.dev](https://subtle.appkin.dev) · free and open source (GPL-3.0)
 
 ## Why it's different
 
@@ -70,7 +70,7 @@ never leaves your PC.
 
 ## Get it
 
-1. **[Download](https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe)**
+1. **[Download](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe)**
    the installer, about 50 MB. You need Windows 10 or 11 (64-bit). A graphics
    card with Vulkan is recommended; without one, everything runs on the
    processor, more slowly.

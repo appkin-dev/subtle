@@ -68,7 +68,7 @@
         <li>Click <strong>More info</strong>. The installer's file name appears, with “Publisher: Unknown publisher”, and a new button.</li>
         <li>Click <strong>Run anyway</strong>. The installer starts.</li>
       </ol>
-      <p>If your browser says the file is not commonly downloaded, open the download's menu and choose to keep it. Take the installer only from the Download button on this site, which points to <code>updates.subtle.appkin.dev</code>. Once installed, Subtle checks every update itself: an update must carry Appkin's signature for that exact version, or it is refused.</p>
+      <p>If your browser says the file is not commonly downloaded, open the download's menu and choose to keep it. Take the installer only from the Download button on this site, which points to the project's releases on GitHub, <code>github.com/appkin-dev/subtle/releases</code>. Once installed, Subtle checks every update itself: an update must carry Appkin's signature for that exact version, or it is refused.</p>
 
       <h2 id="models">The first start and the models</h2>
       <p>The installer is small because the models are not in it. The first start downloads about 1.6 GB of speech models, the one dictation needs first; until it is there, the dictation pill shows how far it is. It also asks where the language model runs. If you choose Gemma 4 E4B on your PC, it follows: 5.2 GB, and llama.cpp, 40 MB, which runs it, about 7 GB in all. With your own API key, Claude Code or Codex, or Later, nothing more is downloaded. The sidebar shows which file is downloading and how far it is. Each file is checked against its SHA-256 before it is used.</p>

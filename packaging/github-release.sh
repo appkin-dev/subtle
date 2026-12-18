@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Puts one released version of Subtle on GitHub: the tag v<VERSION> on the commit it was built
 # from, pushed, and a GitHub release with each system's files, their signatures and SHA256SUMS.
+# The files go up without the version in their names (Subtle-x64-setup.exe), so that
+# releases/latest/download/<name> is always the latest one: the Download buttons point there.
 #
 #   packaging/github-release.sh VERSION
 #
@@ -38,20 +40,25 @@ git push --quiet origin "refs/tags/$tag"
 
 gh release view "$tag" >/dev/null 2>&1 && fail "GitHub already has the release $tag"
 
-files=("$out/Subtle_${version}"_*)
-(cd "$out" && for file in "Subtle_${version}"_*; do [[ "$file" == *.sig ]] || sha256sum "$file"; done >SHA256SUMS)
+# Each file under its stable name: Subtle_0.5.0_x64-setup.exe is Subtle-x64-setup.exe.
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+for file in "$out/Subtle_${version}"_*; do
+  cp "$file" "$stage/Subtle-${file##*/Subtle_${version}_}"
+done
+(cd "$stage" && for file in Subtle-*; do [[ "$file" == *.sig ]] || sha256sum "$file"; done >SHA256SUMS)
 download() {  # download FILE TEXT: a line about it, if this version has it
-  if [[ -f "$out/$1" ]]; then
+  if [[ -f "$stage/$1" ]]; then
     printf -- '- **[%s](https://github.com/appkin-dev/subtle/releases/download/%s/%s)** %s\n' "$1" "$tag" "$1" "$2"
   fi
 }
 mac="macOS 14.6 or later: drag it onto Applications. If macOS does not let it open, allow it in System Settings › Privacy & Security."
 downloads="$(
-  download "Subtle_${version}_x64-setup.exe" "for Windows 10 or 11, 64-bit. The installer is not code-signed yet: if SmartScreen stops it, click More info, then Run anyway."
-  download "Subtle_${version}_arm64.dmg" "for a Mac with Apple silicon, $mac"
-  download "Subtle_${version}_x64.dmg" "for an Intel Mac, $mac"
-  download "Subtle_${version}_amd64.AppImage" "for Linux, 64-bit (Ubuntu 22.04, or as new): make it executable and run it."
-  download "Subtle_${version}_amd64.deb" "for Ubuntu 22.04 or Debian 12 and later. It does not update itself."
+  download Subtle-x64-setup.exe "for Windows 10 or 11, 64-bit. The installer is not code-signed yet: if SmartScreen stops it, click More info, then Run anyway."
+  download Subtle-arm64.dmg "for a Mac with Apple silicon, $mac"
+  download Subtle-x64.dmg "for an Intel Mac, $mac"
+  download Subtle-amd64.AppImage "for Linux, 64-bit (Ubuntu 22.04, or as new): make it executable and run it."
+  download Subtle-amd64.deb "for Ubuntu 22.04 or Debian 12 and later. It does not update itself."
 )"
 previous="$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)"
 if [[ -n "$previous" ]]; then
@@ -73,5 +80,5 @@ Each \`.sig\` is the updater's signature of that file, by the key in \`app/updat
 $changes
 EOF
 )"
-gh release create "$tag" "${files[@]}" "$out/SHA256SUMS" \
+gh release create "$tag" "$stage"/* \
   --verify-tag --latest --title "Subtle $version" --notes "$notes"

@@ -146,13 +146,13 @@ pub async fn install_now(app: &AppHandle, mut update: Update) -> String {
 
 /// Where to get the installer by hand.
 const MANUALLY: &str = if cfg!(windows) {
-    ", or install it from https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe"
+    ", or install it from https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe"
 } else if cfg!(target_os = "linux") {
-    ", or download it from https://updates.subtle.appkin.dev/latest/Subtle-amd64.AppImage"
+    ", or download it from https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.AppImage"
 } else if cfg!(target_arch = "aarch64") {
-    ", or install it from https://updates.subtle.appkin.dev/latest/Subtle-arm64.dmg"
+    ", or install it from https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-arm64.dmg"
 } else {
-    ", or install it from https://updates.subtle.appkin.dev/latest/Subtle-x64.dmg"
+    ", or install it from https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.dmg"
 };
 
 /// A version whose install failed, and why ({"version", "message"}): the restart

@@ -7,18 +7,18 @@ Everything the [README](../README.md) leaves out: the first start, where your da
 **Download** (the link always gives the latest version):
 
 - Windows:
-  [Subtle-x64-setup.exe](https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe)
+  [Subtle-x64-setup.exe](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe)
   (about 50 MB);
 - Linux:
-  [Subtle-amd64.AppImage](https://updates.subtle.appkin.dev/latest/Subtle-amd64.AppImage)
+  [Subtle-amd64.AppImage](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.AppImage)
   (about 140 MB);
 - Mac with Apple silicon:
-  [Subtle-arm64.dmg](https://updates.subtle.appkin.dev/latest/Subtle-arm64.dmg);
+  [Subtle-arm64.dmg](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-arm64.dmg);
   with an Intel processor:
-  [Subtle-x64.dmg](https://updates.subtle.appkin.dev/latest/Subtle-x64.dmg).
+  [Subtle-x64.dmg](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.dmg).
 
-The Linux and Mac ones come with the first version released for them; until then
-they can be [built from source](development.md#installers). What differs there is
+Linux and the Mac with Apple silicon have them since 0.5.0; the Intel Mac's comes
+with the first version released for it, until then it can be [built from source](development.md#installers). What differs there is
 under [On Linux](#on-linux) and [On a Mac](#on-a-mac): the rest of this guide
 speaks of Windows.
 

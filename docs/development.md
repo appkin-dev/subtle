@@ -177,7 +177,7 @@ To release a version: raise `version` in `app/tauri.conf.json` and
 `app/Cargo.toml`, commit, then
 
 ```
-packaging/release.sh 0.4.0
+packaging/release.sh 0.5.0
 ```
 
 The script builds the core on Windows, its installer and Linux's packages in Docker,
@@ -189,7 +189,9 @@ key's password at the very start and checks it with a test signature before
 building. Then `packaging/github-release.sh` tags the commit `v<version>`,
 pushes the tag (Settings → About → Source code leads there) and makes the
 [GitHub release](https://github.com/appkin-dev/subtle/releases): every system's
-files, their `.sig` and `SHA256SUMS`, with the commits since the last release as notes.
+files under names without the version (`Subtle-x64-setup.exe`), so that
+`releases/latest/download/<name>` is always the latest one and the Download
+links point there, their `.sig` and `SHA256SUMS`, with the commits since the last release as notes.
 With `--no-publish` it stops after signing, in `build/release/<version>/`; then
 `infra/subtle/publish.sh <version> build/release/<version>` and
 `packaging/github-release.sh <version>` publish it.
