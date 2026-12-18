@@ -79,51 +79,43 @@
     <section class="view" id="view-dictation" hidden>
       <div class="page">
         <h1>Write &amp; dictate</h1>
-        <p class="lead">Type, paste or dictate into the draft. Edit the result before you copy it.</p>
+        <p class="lead">Type, paste or dictate into your draft. In other apps, dictation applies these settings immediately.</p>
         <div class="dictation-card" id="dictation-card">
           <svg aria-hidden="true"><use href="#i-mic"/></svg>
           <div class="dictation-state" id="dictation-state">Ready</div>
           <div class="kbd-row" id="dictation-controls" hidden>
-            <button class="btn primary" id="dictate">Start dictation</button>
+              <button class="btn" id="dictate">Dictate to draft</button>
             <button class="btn" id="cancel-dictation" hidden>Cancel</button>
           </div>
           <div class="kbd-row"><span class="kbd" id="dictation-hotkey"></span><span class="dim" id="dictation-mode-label"></span></div>
-          <button class="btn small" id="voice-options" aria-controls="voice-fields" aria-expanded="false">Voice settings</button>
-          <div class="fields wide" id="voice-fields" hidden>
-            <label class="field"><span>I speak</span><select id="dictation-language"></select></label>
-            <svg class="arrow"><use href="#i-arrow"/></svg>
-            <label class="field"><span>Type it in</span><select id="dictation-target"></select></label>
-            <label class="field" title="Polished: grammar fixed, fillers and false starts gone. Word for word: as said."><span>Style</span><select id="dictation-style"></select></label>
+          <div class="fields wide" id="writing-fields">
+            <label class="field"><span>Spoken language</span><select id="dictation-language"></select></label>
+            <label class="field"><span>Output language</span><select id="dictation-target"></select></label>
+            <label class="field"><span>Style</span><select id="dictation-style"></select></label>
           </div>
+          <details id="writing-options">
+            <summary>Custom instructions</summary>
+            <label class="dim" for="writing-instructions">Saved for writing and dictation, up to 500 characters</label>
+            <textarea id="writing-instructions" rows="2" maxlength="500" dir="auto" placeholder="Use British spelling and keep the sign-off short."></textarea>
+          </details>
         </div>
         <div class="page-head draft-head">
           <label for="dictation-try">Draft</label>
           <button class="btn small" id="draft-copy" aria-label="Copy draft"><svg><use href="#i-copy"/></svg>Copy</button>
           <button class="btn small" id="writing-clear">Clear</button>
         </div>
-        <textarea id="dictation-try" rows="5" dir="auto" placeholder="Start a draft in any language…" spellcheck="false"></textarea>
-        <div class="fields wide">
-          <label class="field"><span>Write in</span><select id="writing-target"></select></label>
-          <label class="field"><span>Style</span><select id="writing-style">
-            <option value="polish">Polished</option><option value="concise">Concise</option>
-            <option value="professional">Professional</option><option value="friendly">Friendly</option>
-            <option value="translate">Translate only</option>
-          </select></label>
+        <textarea id="dictation-try" rows="4" dir="auto" placeholder="Start a draft in any language…" spellcheck="false"></textarea>
+        <div class="writing-actions">
+          <div class="dim" id="writing-info"></div>
           <button class="btn primary" id="rewrite" title="Ctrl + Enter" aria-keyshortcuts="Control+Enter">Rewrite</button>
         </div>
-        <details id="writing-options">
-          <summary>Writing instructions</summary>
-          <label class="dim" for="writing-instructions">Saved for future drafts, up to 500 characters</label>
-          <textarea id="writing-instructions" rows="2" maxlength="500" dir="auto" placeholder="Use British spelling and keep the sign-off short."></textarea>
-        </details>
-        <div id="writing-info" class="dim"></div>
         <div id="writing-message" role="status"></div>
         <div id="writing-result" hidden>
           <div class="page-head">
             <label for="rewritten">Result</label>
             <button class="btn small" id="writing-copy"><svg><use href="#i-copy"/></svg>Copy</button>
           </div>
-          <textarea id="rewritten" rows="5" dir="auto" spellcheck="false"></textarea>
+          <textarea id="rewritten" rows="4" dir="auto" spellcheck="false"></textarea>
         </div>
         <div class="page-head list-head"><h2>Recent dictations</h2><button class="btn small" id="dictation-clear">Clear history</button></div>
         <div class="list" id="dictation-list"><div class="empty">Nothing dictated yet.</div></div>

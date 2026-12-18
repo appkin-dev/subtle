@@ -252,11 +252,9 @@ option { background: var(--panel); }
 .dictation-state.listening { color: var(--warn); }
 .dictation-state.working { color: var(--dim); }
 .kbd-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-#voice-options { margin-left: auto; }
-#voice-options[aria-expanded=true] { background: var(--panel-2); }
-#voice-fields { flex-basis: 100%; padding-top: 12px; border-top: 1px solid var(--line); }
-#voice-fields .field { flex: 1 1 145px; }
-#voice-fields select { width: 100%; }
+#writing-fields { flex-basis: 100%; padding-top: 12px; border-top: 1px solid var(--line); }
+#writing-fields .field { flex: 1 1 148px; }
+#writing-fields select { width: 100%; max-width: none; background-color: var(--bg); }
 .kbd { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; padding: 4px 10px; border-radius: 7px; border: 1px solid var(--line-2); border-bottom-width: 2px; background: var(--panel-2); }
 
 /* files */
@@ -375,10 +373,11 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 3px; p
 #view-dictation textarea { display: block; width: 100%; height: auto; max-width: none; min-height: 68px; resize: vertical; margin: 8px 0 16px; padding: 12px 14px; line-height: 1.55; }
 #view-dictation .page-head label { font-weight: 600; margin-right: auto; }
 .draft-head { gap: 8px; margin-top: 18px; }
-#writing-target, #writing-style { min-width: 154px; }
+.writing-actions { display: flex; align-items: center; gap: 12px; }
 #view-dictation button:disabled { opacity: .55; cursor: default; }
-#rewrite { margin-left: auto; }
-#writing-options { margin: 16px 0 6px; }
+#rewrite { flex: none; margin-left: auto; }
+#writing-options { flex-basis: 100%; min-width: 0; }
+#view-dictation #writing-instructions { background: var(--bg); margin-bottom: 0; }
 #writing-options summary { cursor: pointer; color: var(--dim); width: fit-content; }
 #writing-options[open] summary { margin-bottom: 8px; color: var(--text); }
 #writing-info, #writing-options label { font-size: 12.5px; }

@@ -21,15 +21,12 @@ DEFAULTS = {
     "reply_translation": None,   # summary and translations follow the transcript target by default
     # Dictation
     "dictation_language": None,
-    "dictation_target": "en",    # None = paste what was said
+    "dictation_target": "en",    # Shared with the draft editor. None keeps the original language.
     "dictation_mode": "hold",    # "hold" the hotkey, or "toggle" it
     "dictation_overlay": True,   # the on-screen pill while listening and working
-    "dictation_style": "polish",  # "polish": the language model tidies it up (and translates); "exact": as said
-    "keep_dictations": True,     # the history: what was said and typed, timings, audio (dictation.py)
-    # Written drafts. Save the preferences only, never the source or result.
-    "writing_target": "en",      # None keeps the original language
-    "writing_style": "polish",
+    "dictation_style": "polish",  # The output styles in writing.py also apply to the hotkey.
     "writing_instructions": "",
+    "keep_dictations": True,     # the history: what was said and typed, timings, audio (dictation.py)
     # Language model: translation, polished dictation, notes
     "llm_provider": "none",      # "local": Gemma here (llm.py); an API (cloud.py); a CLI (harness.py); "none" yet
     "llm_models": {},            # provider -> model; none: the provider's default. Keys: cloud.py, never here
@@ -71,6 +68,13 @@ class Settings:
             return
         if not isinstance(saved, dict):
             return
+        # Older versions saved only non-default choices. Keep an explicit hotkey
+        # preference, otherwise carry over the user's choice from the editor.
+        if "writing_target" in saved:
+            saved.setdefault("dictation_target", saved["writing_target"])
+        if "writing_style" in saved:
+            style = saved["writing_style"]
+            saved.setdefault("dictation_style", "exact" if style == "translate" else style)
         self.values.update({k: v for k, v in saved.items() if k in DEFAULTS})
         if "welcome_done" not in saved:  # saved before the welcome: once, what it had is written down
             try:

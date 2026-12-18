@@ -74,7 +74,6 @@ const speechLanguages = () => {
   const first = S.settings.preferred_languages;
   return [...first.map((c) => [c, S.languages.speech[c] || c]), ...byName(S.languages.speech).filter(([c]) => !first.includes(c))];
 };
-const STYLES = [["polish", "Polished"], ["exact", "Word for word"]];  // dictation_style
 const fileTargets = () => [["meeting", `Same as meetings (${langName(S.settings.target_language) || "off"})`],
   ["", "Off (transcribe only)"], ...byName(S.languages.target)];
 
@@ -318,22 +317,15 @@ const RENDER = {
     el.textContent = { ready: "Ready", listening: "Listening…", working: `${S.dictationStep || "Transcribing"}…` }[state] || state;
     $("#dictation-hotkey").textContent = prettyKey(s.hotkey_dictation);
     if (S.platform === "linux") {
-      const preview = $("#view-dictation .try-box span");
-      if (preview) {
-        $("#view-dictation .lead").textContent = "Start dictation, speak, then finish to copy the result. Paste it with Ctrl+V.";
-        preview.textContent = "Latest dictation";
-      }
+      $("#view-dictation .lead").textContent = "Type, paste or dictate into your draft. The desktop shortcut copies the finished text to the clipboard.";
       $("#dictation-hotkey").parentElement.hidden = true;
       $("#dictation-controls").hidden = false;
       $("#dictate").disabled = state === "working";
-      $("#dictate").textContent = state === "listening" ? "Finish and copy" : "Start dictation";
+      $("#dictate").textContent = state === "listening" ? "Finish dictation" : "Dictate to draft";
       $("#cancel-dictation").hidden = state !== "listening";
-      $("#dictation-target").previousElementSibling.textContent = "Output language";
     }
     $("#dictation-mode-label").textContent = s.dictation_mode === "toggle" ? "press to start, press again to type" : "hold while you speak";
     options($("#dictation-language"), [["", "Auto-detect"], ...speechLanguages()], s.dictation_language);
-    options($("#dictation-target"), [["", "As spoken (no translation)"], ...byName(S.languages.target)], s.dictation_target);
-    options($("#dictation-style"), STYLES, s.dictation_style || "polish");
     $("#dictation-clear").hidden = !S.dictation.length;
     $("#dictation-list").innerHTML = S.dictation.length ? S.dictation.map((d, i) =>
       `<div class="item dictation-item"><div class="when"><b>${esc(when(d.at))}</b><span>${esc(short(d.lang) || "")}</span></div>
@@ -387,8 +379,7 @@ const RENDER = {
       <h2>Translation</h2><div class="group">
         ${row("Meetings", "Show the translation under each line.", select("target_language", [["", "Off"], ...byName(S.languages.target)], "Meeting translation"))}
         ${row("Files", "Choose a separate translation language for recordings.", select("file_target", fileTargets(), "File translation"))}
-        ${row("Dictation", "Dictated text is typed in this language.", select("dictation_target", [["", "As spoken"], ...byName(S.languages.target)]))}
-        ${row("Dictation style", "Polished: the language model fixes grammar and drops fillers and false starts as it translates. Word for word: only the fillers go.", select("dictation_style", STYLES))}
+        ${row("Write &amp; dictate", "Set the language, style and instructions for drafts and voice input.", '<button class="btn small" data-goto="dictation">Open editor</button>')}
       </div>
       <h2 id="replies-title">Meeting summary and replies</h2><div class="group">
         ${row("Live summary", "Keep a short recap in Meeting as the conversation changes, even when nobody asks a question.",
@@ -612,21 +603,15 @@ const ON = {
   call_over(e) { if (e.stopped) toast("Recording stopped: nobody else was heard for a while"); },
   update(e) { S.update = e; mark("settings"); },
   dictation(e) {
-    S.dictationState = e.state;
-    if (S.platform === "linux" && e.result) {
-      const input = $("#dictation-try"), text = e.result.typed || e.result.text || "";
-      if (input.closest(".try-box")) {
-        input.value = text;
-      } else if (text && S.view === "dictation") {
-        const before = input.value.slice(0, input.selectionStart), after = input.value.slice(input.selectionEnd);
-        const insert = (/\S$/.test(before) ? " " : "") + text + (/^\S/.test(after) ? " " : "");
-        input.setRangeText(insert, input.selectionStart, input.selectionEnd, "end");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-      if (e.result.typed) toast("Copied");
+    if (e.state === "listening" && S.platform !== "linux" && S.view === "dictation"
+        && document.hasFocus() && document.activeElement === $("#dictation-try")) {
+      api("dictate_to_draft", { capture_id: e.capture_id }).catch(err => toast(err.message, true));
     }
+    S.dictationState = e.state;
+    if (S.platform === "linux" && e.result?.typed) toast("Copied");
     if (e.state !== "working") S.dictationStep = null; else if (e.step) S.dictationStep = e.step;
-    if (e.result) { S.dictation.unshift(e.result); S.dictation.length = Math.min(S.dictation.length, 50); }
+    if (e.draft) insertDraft(e.draft.text);
+    if (e.result || e.draft) { S.dictation.unshift(e.result || e.draft); S.dictation.length = Math.min(S.dictation.length, 50); }
     if (e.error) toast(e.error, true);
     if (e.wait) toast(e.wait);
     mark("dictation", "notice");
@@ -710,8 +695,6 @@ $("#feed").addEventListener("scroll", () => {
 $("#jump").addEventListener("click", () => { const f = $("#feed"); f.scrollTo({ top: f.scrollHeight, behavior: "smooth" }); });
 
 $("#dictation-language").addEventListener("change", (e) => set("dictation_language", nullable(e.target.value)));
-$("#dictation-target").addEventListener("change", (e) => set("dictation_target", nullable(e.target.value)));
-$("#dictation-style").addEventListener("change", (e) => set("dictation_style", e.target.value));
 
 $("#file-language").addEventListener("change", (e) => set("speech_language", nullable(e.target.value)));
 $("#file-target").addEventListener("change", (e) => set("file_target", nullable(e.target.value)));
@@ -726,7 +709,7 @@ $("#pick-file").addEventListener("click", attempt(async () => {
 }));
 
 $("#open-sessions").addEventListener("click", attempt(() => api("open_sessions")));
-$("#dictate").addEventListener("click", attempt(() => api("dictate", { action: S.dictationState === "listening" ? "finish" : "start" })));
+$("#dictate").addEventListener("click", attempt(() => api("dictate", { action: S.dictationState === "listening" ? "finish" : "start_draft" })));
 $("#cancel-dictation").addEventListener("click", attempt(() => api("dictate", { action: "cancel" })));
 $("#dictation-clear").addEventListener("click", attempt(async (e) => {
   const b = e.currentTarget;
@@ -762,7 +745,7 @@ $("#settings-page").addEventListener("click", attempt(async (e) => {
   if (t) await api("settings", { changes: { [t.dataset.toggle]: !S.settings[t.dataset.toggle] } });
   if (un) { const v = [...S.settings.vocabulary]; v.splice(+un.dataset.unterm, 1); await api("settings", { changes: { vocabulary: v } }); }
   if (hk) recordHotkey(hk);
-  if (go) { S.view = go.dataset.goto; mark("nav"); }
+  if (go) $(`#nav [data-view="${go.dataset.goto}"]`).click();
   if (act?.dataset.action === "retry-translator") await api("retry_translator");
   if (act?.dataset.action === "llm-forget") await api("llm_key", { provider: S.settings.llm_provider, key: null });
   if (act?.dataset.action === "harness-look") { S.llmTest = null; await lookForHarnesses(true); }
