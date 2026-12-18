@@ -21,6 +21,10 @@ DEFAULTS = {
     "dictation_overlay": True,   # the on-screen pill while listening and working
     "dictation_style": "polish",  # "polish": the language model tidies it up (and translates); "exact": as said
     "keep_dictations": True,     # the history: what was said and typed, timings, audio (dictation.py)
+    # Written drafts. Save the preferences only, never the source or result.
+    "writing_target": "en",      # None keeps the original language
+    "writing_style": "polish",
+    "writing_instructions": "",
     # Language model: translation, polished dictation, notes
     "llm_provider": "none",      # "local": Gemma here (llm.py); an API (cloud.py); a CLI (harness.py); "none" yet
     "llm_models": {},            # provider -> model; none: the provider's default. Keys: cloud.py, never here

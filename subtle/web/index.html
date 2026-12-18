@@ -10,6 +10,7 @@
 <svg width="0" height="0" style="position:absolute">
   <symbol id="i-meeting" viewBox="0 0 24 24"><path d="M3 14v-2a9 9 0 0 1 18 0v2"/><path d="M21 15a2 2 0 0 1-2 2h-1a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h3zM3 15a2 2 0 0 0 2 2h1a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1H3z"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-writing" viewBox="0 0 24 24"><path d="M12 20h9M4 15 16 3a2.8 2.8 0 0 1 4 4L8 19l-5 1zM14 5l4 4"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></symbol>
   <symbol id="i-models" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></symbol>
@@ -35,7 +36,7 @@
     <div class="brand"><span class="logo"></span>Subtle</div>
     <nav id="nav">
       <button data-view="meeting" class="active"><svg><use href="#i-meeting"/></svg>Meeting<span class="rec-dot" hidden></span></button>
-      <button data-view="dictation"><svg><use href="#i-mic"/></svg>Dictation</button>
+      <button data-view="dictation" title="Write &amp; dictate"><svg><use href="#i-writing"/></svg>Write &amp; dictate</button>
       <button data-view="files"><svg><use href="#i-file"/></svg>Files</button>
       <button data-view="history"><svg><use href="#i-history"/></svg>History</button>
       <div class="nav-sep"></div>
@@ -73,24 +74,53 @@
       <footer class="statusbar" id="statusbar"></footer>
     </section>
 
-    <!-- Dictation -->
+    <!-- One draft for typing, pasting and dictation -->
     <section class="view" id="view-dictation" hidden>
       <div class="page">
-        <h1>Dictation</h1>
-        <p class="lead">Hold the hotkey, speak, let go: the text is typed into whatever window has focus, polished and translated if you like.</p>
+        <h1>Write &amp; dictate</h1>
+        <p class="lead">Type, paste or dictate into the draft. Edit the result before you copy it.</p>
         <div class="dictation-card" id="dictation-card">
+          <svg aria-hidden="true"><use href="#i-mic"/></svg>
           <div class="dictation-state" id="dictation-state">Ready</div>
           <div class="kbd-row"><span class="kbd" id="dictation-hotkey"></span><span class="dim" id="dictation-mode-label"></span></div>
-          <div class="fields wide">
+          <button class="btn small" id="voice-options" aria-controls="voice-fields" aria-expanded="false">Voice settings</button>
+          <div class="fields wide" id="voice-fields" hidden>
             <label class="field"><span>I speak</span><select id="dictation-language"></select></label>
             <svg class="arrow"><use href="#i-arrow"/></svg>
             <label class="field"><span>Type it in</span><select id="dictation-target"></select></label>
             <label class="field" title="Polished: grammar fixed, fillers and false starts gone. Word for word: as said."><span>Style</span><select id="dictation-style"></select></label>
           </div>
         </div>
-        <label class="try-box"><span>Try it here: click in the box, hold the hotkey and speak</span>
-          <textarea id="dictation-try" rows="3" spellcheck="false"></textarea></label>
-        <div class="page-head list-head"><h2>Recent</h2><button class="btn small" id="dictation-clear">Clear history</button></div>
+        <div class="page-head draft-head">
+          <label for="dictation-try">Draft</label>
+          <button class="btn small" id="draft-copy" aria-label="Copy draft"><svg><use href="#i-copy"/></svg>Copy</button>
+          <button class="btn small" id="writing-clear">Clear</button>
+        </div>
+        <textarea id="dictation-try" rows="5" dir="auto" placeholder="Start a draft in any language…" spellcheck="false"></textarea>
+        <div class="fields wide">
+          <label class="field"><span>Write in</span><select id="writing-target"></select></label>
+          <label class="field"><span>Style</span><select id="writing-style">
+            <option value="polish">Polished</option><option value="concise">Concise</option>
+            <option value="professional">Professional</option><option value="friendly">Friendly</option>
+            <option value="translate">Translate only</option>
+          </select></label>
+          <button class="btn primary" id="rewrite" title="Ctrl + Enter" aria-keyshortcuts="Control+Enter">Rewrite</button>
+        </div>
+        <details id="writing-options">
+          <summary>Writing instructions</summary>
+          <label class="dim" for="writing-instructions">Saved for future drafts, up to 500 characters</label>
+          <textarea id="writing-instructions" rows="2" maxlength="500" dir="auto" placeholder="Use British spelling and keep the sign-off short."></textarea>
+        </details>
+        <div id="writing-info" class="dim"></div>
+        <div id="writing-message" role="status"></div>
+        <div id="writing-result" hidden>
+          <div class="page-head">
+            <label for="rewritten">Result</label>
+            <button class="btn small" id="writing-copy"><svg><use href="#i-copy"/></svg>Copy</button>
+          </div>
+          <textarea id="rewritten" rows="5" dir="auto" spellcheck="false"></textarea>
+        </div>
+        <div class="page-head list-head"><h2>Recent dictations</h2><button class="btn small" id="dictation-clear">Clear history</button></div>
         <div class="list" id="dictation-list"><div class="empty">Nothing dictated yet.</div></div>
       </div>
     </section>
@@ -165,5 +195,6 @@
 <div class="notice" id="notice" hidden></div>
 <div class="toast" id="toast" hidden></div>
 <script src="app.js"></script>
+<script src="writing.js"></script>
 </body>
 </html>
