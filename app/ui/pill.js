@@ -1,4 +1,4 @@
-// What the core says the pill shows (subtle/overlay.py): {kind, text, detail, levels, phase}.
+// What the core says the pill shows (overlay.rs): {kind, text, detail, levels, phase}.
 window.pill = ({ kind, text, detail, levels, phase }) => {
   const icon = document.getElementById("icon");
   document.getElementById("pill").className = kind;

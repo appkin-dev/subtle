@@ -1,4 +1,4 @@
-# cargo-about: the licences of the shell's Rust crates (legal.sh).
+# cargo-about: the licences of the Rust crates compiled into Subtle (legal.sh).
 # Tried in this order when a crate offers a choice.
 accepted = [
     "MIT",
@@ -17,5 +17,5 @@ accepted = [
     "MPL-2.0",
 ]
 targets = ["x86_64-pc-windows-msvc"]  # legal.sh puts the one it is run for here
-# The shell itself (publish = false) is Subtle's own, under the GPL in LICENSE.
+# Subtle itself (publish = false) is under the GPL in LICENSE.
 private = { ignore = true }

@@ -2,16 +2,17 @@
 //! "Check now", the updater plugin reads the manifest, and takes a newer version
 //! only with a signature by `updater.pub`'s key that names that version
 //! (`requireSignedVersion`). It downloads at once and installs once the core says
-//! nothing runs (no meeting, dictation, file or notes): the core quits first, then
-//! Windows runs the setup passively and it restarts the app; macOS and Linux swap
+//! nothing runs (no meeting, dictation, file or notes): the core saves and stops first,
+//! then Windows runs the setup passively and it restarts the app; macOS and Linux swap
 //! the app and it restarts here. Each step goes to the core, which shows it in
 //! Settings. A version that could not be installed is not tried again by itself
 //! ("Check now" does), and when the core does not start the shell offers a newer
-//! version, which may mend it (`newer`, `install_now`). Development builds (debug,
-//! or a core from `SUBTLE_CORE`) never update themselves, nor does Linux's .deb: its
-//! files are the system's, and it would take root.
+//! version, which may mend it (`newer`, `install_now`). Development builds (debug)
+//! never update themselves, nor does Linux's .deb: its files are the system's, and it
+//! would take root. Nor does Windows' program alone (Subtle-x64.exe): the setup an
+//! update runs would install a second Subtle, in %LOCALAPPDATA%\Subtle, and start that.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-use crate::{send, stop_core, Shell};
+use crate::shell::{stop_core, Shell};
 
 /// The updater's public key: one line, or the placeholder that turns updates off.
 pub const PUBKEY: &str = include_str!("../updater.pub");
@@ -31,13 +32,26 @@ const IDLE_POLL: Duration = Duration::from_secs(30);
 fn off() -> Option<&'static str> {
     if PUBKEY.starts_with("PLACEHOLDER") {
         Some("this build has no update key")
-    } else if cfg!(debug_assertions) || std::env::var_os("SUBTLE_CORE").is_some() {
+    } else if cfg!(debug_assertions) {
         Some("a development build does not update itself")
+    } else if cfg!(windows) && !installed() {
+        Some("only the installed Subtle updates itself: download newer versions from https://github.com/appkin-dev/subtle/releases")
     } else if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() {
         Some("only the AppImage updates itself: install newer packages from https://github.com/appkin-dev/subtle/releases")
     } else {
         None
     }
+}
+
+/// Whether the setup installed this program. The program alone runs without one,
+/// wherever it is.
+fn installed() -> bool {
+    std::env::current_exe().is_ok_and(|exe| has_uninstaller(&exe))
+}
+
+/// The setup leaves its uninstaller beside the program it installs.
+fn has_uninstaller(exe: &Path) -> bool {
+    exe.parent().is_some_and(|dir| dir.join("uninstall.exe").is_file())
 }
 
 pub fn start(app: &AppHandle) {
@@ -179,16 +193,33 @@ fn forget_failure(app: &AppHandle) {
     }
 }
 
-/// Whether nothing runs in the core now (it answers {"type": "idle"} with the same id).
+/// Whether nothing runs in the core now.
 async fn idle(app: &AppHandle) -> bool {
-    let shell = app.state::<Shell>();
-    let (answer, answered) = tokio::sync::oneshot::channel();
-    let id = shell.asks.fetch_add(1, Ordering::SeqCst);
-    *shell.idle.lock().unwrap() = Some((id, answer));
-    send(app, json!({"call": "idle", "id": id}));
-    matches!(tokio::time::timeout(Duration::from_secs(10), answered).await, Ok(Ok(true)))
+    match app.state::<Shell>().controller() {
+        Some(controller) => tauri::async_runtime::spawn_blocking(move || !controller.busy()).await.unwrap_or(false),
+        None => true,
+    }
 }
 
+/// Settings › Updates shows it.
 fn report(app: &AppHandle, state: Value) {
-    send(app, json!({"call": "update", "state": state}));
+    if let Some(controller) = app.state::<Shell>().controller() {
+        controller.set_update(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_uninstaller;
+
+    #[test]
+    fn only_the_installed_program_updates() {
+        let dir = std::env::temp_dir().join(format!("subtle-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("Subtle.exe");
+        assert!(!has_uninstaller(&exe), "the program alone");
+        std::fs::write(dir.join("uninstall.exe"), b"").unwrap();
+        assert!(has_uninstaller(&exe), "installed by the setup");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

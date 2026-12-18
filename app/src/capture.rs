@@ -1,17 +1,10 @@
-//! Sound on a Mac, for the core (subtle/audio_mac.py). The core asks for it on its stdout,
-//! {"type": "sound", "what", "to"}, and is answered on the socket `to`, which it listens on:
-//! - "list": a line of JSON, its devices;
-//! - "speakers" or "mic", with the device's "name": a line of JSON with the format, then the
-//!   samples (32-bit floats, interleaved), until either side closes the socket.
-//!
-//! Or {"error"}. What the Mac plays is a Core Audio tap on the output (macOS 14.6 and later).
-//! It is done here and not in the core because the permissions, and what macOS says when it
-//! asks for them, are this program's; and by the Subtle that runs, not by a command of this
-//! program, which any other could start to record with those permissions.
+//! What a Mac plays, for meetings (audio.rs): a Core Audio tap on the output (macOS 14.6
+//! and later), in a device that this program alone sees. Microphones are cpal's own.
+//! The recording runs on a thread of its own and hands its sound over a socket pair,
+//! a line of JSON with the format, then the samples (32-bit floats, interleaved).
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -33,6 +26,8 @@ use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use serde_json::{json, Value};
 
+use crate::audio::{Downmixer, OnPcm, Running};
+
 type Failure = Box<dyn std::error::Error>;
 /// Sound as it comes; None: there will be no more.
 type Chunk = Option<Vec<f32>>;
@@ -40,38 +35,58 @@ type Chunk = Option<Vec<f32>>;
 /// What our taps are called, to the system alone.
 const TAP: &str = "io.github.muspelheim.subtle.tap";
 
-/// `core`: its process.
-pub fn answer(core: u32, message: Value) {
+/// A recording of what `device` (an output) plays, to `on_pcm` at 16 kHz mono.
+pub fn open_speakers(device: &crate::audio::Device, on_pcm: OnPcm) -> Result<Box<dyn Running>, String> {
+    let (mut ours, mut theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let wanted = device.name.clone();
     std::thread::spawn(move || {
-        let Ok(mut out) = UnixStream::connect(message["to"].as_str().unwrap_or("")) else { return };
-        if listener(&out) != Some(core) {
-            return eprintln!("sound: another program is in the core's place");
-        }
-        let name = message["name"].as_str().unwrap_or("");
-        let done = match message["what"].as_str() {
-            Some("list") => list_devices().and_then(|found| Ok(writeln!(out, "{found}")?)),
-            Some("speakers") => Recording::start(true, name).and_then(|r| r.pass_on(&mut out)),
-            Some("mic") => Recording::start(false, name).and_then(|r| r.pass_on(&mut out)),
-            _ => Err("no such sound".into()),
-        };
+        let done = Recording::start(true, &wanted).and_then(|r| r.pass_on(&mut theirs));
         if let Err(e) = done {
-            let _ = writeln!(out, "{}", json!({"error": e.to_string()}));
+            let _ = writeln!(theirs, "{}", json!({"error": e.to_string()}));
         }
-        let _ = out.shutdown(Shutdown::Both); // pass_on's thread holds it too
+        let _ = theirs.shutdown(Shutdown::Both);
     });
-}
-
-/// The process that listens on this socket, as the system knows it.
-fn listener(socket: &UnixStream) -> Option<u32> {
-    extern "C" {
-        fn getsockopt(socket: i32, level: i32, option: i32, value: *mut i32, length: *mut u32) -> i32;
+    let mut reader = BufReader::new(ours.try_clone().map_err(|e| e.to_string())?);
+    let mut head = String::new();
+    reader.read_line(&mut head).map_err(|e| e.to_string())?;
+    let head: Value = serde_json::from_str(head.trim()).map_err(|_| "the sound did not start".to_string())?;
+    if let Some(error) = head["error"].as_str() {
+        return Err(error.to_string());
     }
-    const SOL_LOCAL: i32 = 0; // <sys/un.h>
-    const LOCAL_PEERPID: i32 = 2;
-    let (mut pid, mut length) = (0i32, size_of::<i32>() as u32);
-    // SAFETY: the descriptor is open, and an i32 is what this option fills.
-    let failed = unsafe { getsockopt(socket.as_raw_fd(), SOL_LOCAL, LOCAL_PEERPID, &mut pid, &mut length) };
-    (failed == 0).then_some(pid as u32)
+    let channels = head["channels"].as_u64().unwrap_or(2) as u16;
+    let rate = head["rate"].as_u64().unwrap_or(48000) as u32;
+    std::thread::spawn(move || {
+        let mut mix = Downmixer::new(channels, rate);
+        let mut bytes = vec![0u8; 4 * channels as usize * (rate as usize / 20)];
+        let mut carry = Vec::new();
+        loop {
+            let n = match reader.read(&mut bytes) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            carry.extend_from_slice(&bytes[..n]);
+            let whole = carry.len() / 4 * 4;
+            let frames: Vec<f32> = carry[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            carry.drain(..whole);
+            let pcm = mix.process(&frames, false);
+            if !pcm.is_empty() {
+                on_pcm(&pcm);
+            }
+        }
+    });
+    struct Tapped(UnixStream);
+    impl Running for Tapped {
+        fn play(&self) -> Result<(), String> {
+            Ok(()) // it records from the start
+        }
+    }
+    impl Drop for Tapped {
+        fn drop(&mut self) {
+            let _ = self.0.shutdown(Shutdown::Both);
+        }
+    }
+    let _ = ours.flush();
+    Ok(Box::new(Tapped(ours)))
 }
 
 fn name(device: &Device) -> Result<String, Failure> {
@@ -86,21 +101,6 @@ fn devices(speakers: bool) -> Result<Vec<Device>, Failure> {
     let host = cpal::default_host();
     let ours = |d: &Device| d.id().is_ok_and(|id| id.id().starts_with(TAP)); // a tap is a device too
     Ok(if speakers { host.output_devices()?.collect() } else { host.input_devices()?.filter(|d| !ours(d)).collect() })
-}
-
-fn list_devices() -> Result<Value, Failure> {
-    let host = cpal::default_host();
-    let mut found = Vec::new();
-    for speakers in [true, false] {
-        let default = if speakers { host.default_output_device() } else { host.default_input_device() };
-        let default = default.and_then(|d| name(&d).ok());
-        for device in devices(speakers)? {
-            let (Ok(name), Ok(format)) = (name(&device), format(&device, speakers)) else { continue };
-            found.push(json!({"name": name, "loopback": speakers, "channels": format.channels(),
-                "rate": format.sample_rate(), "default": default.as_deref() == Some(name.as_str())}));
-        }
-    }
-    Ok(json!(found))
 }
 
 struct Recording {
