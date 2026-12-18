@@ -419,7 +419,7 @@ function llmRows(row, select, translator) {
   const s = S.settings, id = s.llm_provider || "local";
   const gemma = S.models.find((m) => m.role === "llm")?.name || "Gemma";
   const missing = (h) => S.found && !S.found[h.id] ? ", not found" : "";
-  const runsOn = row("Runs on", "Translation, polished dictation and meeting notes. On this computer nothing leaves it. With an API key, or a command-line agent you are signed in to, the text of each request (a line, a dictation, a transcript) goes to that company, billed to your key or counted against your plan; the audio never does.",
+  const runsOn = row("Runs on", "Translation, writing, polished dictation and meeting notes. Local processing keeps text on your computer. An API or signed-in command-line agent receives the text of each request and may charge for it or count it against your plan. Audio stays on your computer.",
     select("llm_provider", [["none", "Not chosen yet"], ["local", `This computer (${gemma}, ${GEMMA_SIZE})`],
       ...S.harnesses.map((h) => [h.id, `${h.name} · ${h.plan} plan${missing(h)}`]),
       ...S.providers.map((p) => [p.id, p.name.endsWith(" API") ? p.name : `${p.name} API`])]));
@@ -530,7 +530,7 @@ const ON = {
     if (S.view === "settings" && !capturing && !document.activeElement?.matches("#settings-page input, #settings-page select")) mark("settings");
   },
   devices(e) { S.devices = e; mark("toolbar"); },
-  settings(e) { delete e.type; S.settings = e; mark("toolbar", "settings", "models", "dictation", "fileOptions", "status", "feed", "notice", "nav", "welcome"); },
+  settings(e) { delete e.type; S.settings = e; mark("toolbar", "settings", "models", "dictation", "writing", "fileOptions", "status", "feed", "notice", "nav", "welcome"); },
   models(e) { S.models = e.models; mark("models", "status"); },
   download(e) {
     if (e.progress == null) delete S.downloads[e.id]; else S.downloads[e.id] = e.progress;
@@ -608,7 +608,7 @@ async function load() {
     lines: st.lines, partials: st.partials, sessions: st.sessions, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, claude: st.claude,
     suggestedTarget: st.suggested_target, gpu: st.gpu, legal: st.legal,
   });
-  mark("nav", "status", "toolbar", "feed", "models", "history", "dictation", "fileOptions", "files", "settings", "notice", "welcome");
+  mark("nav", "status", "toolbar", "feed", "models", "history", "dictation", "writing", "fileOptions", "files", "settings", "notice", "welcome");
   if (S.settings.welcome_done === false) lookForHarnesses();  // the welcome offers those it finds
 }
 
@@ -968,7 +968,11 @@ $("#session-delete").addEventListener("click", attempt(async () => {
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); } catch {
     const area = Object.assign(document.createElement("textarea"), { value: text });
-    document.body.append(area); area.select(); document.execCommand("copy"); area.remove();
+    document.body.append(area);
+    try {
+      area.select();
+      if (!document.execCommand("copy")) throw new Error("Could not copy. Select the text and copy it manually.");
+    } finally { area.remove(); }
   }
   toast("Copied");
 }

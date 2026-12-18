@@ -348,6 +348,18 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 3px; p
 .try-box { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
 .try-box span { font-size: 12.5px; color: var(--dim); }
 .try-box textarea { width: 100%; resize: vertical; min-height: 64px; }
+
+/* Written drafts */
+#view-writing textarea { display: block; width: 100%; height: auto; max-width: none; min-height: 68px; resize: vertical; margin: 8px 0 16px; padding: 12px 14px; line-height: 1.55; }
+#view-writing .page-head label { font-weight: 600; }
+#view-writing .field select { min-width: 154px; }
+#view-writing button:disabled { opacity: .55; cursor: default; }
+#writing-options { margin: 16px 0 6px; }
+#writing-options summary { cursor: pointer; color: var(--dim); width: fit-content; }
+#writing-options[open] summary { margin-bottom: 8px; color: var(--text); }
+#writing-info, #writing-options label { font-size: 13px; }
+#writing-message { color: var(--warn); margin-top: 8px; overflow-wrap: anywhere; }
+#writing-result { margin-top: 18px; }
 .untyped { color: var(--warn); }
 
 /* Asked once, floating above the page: tell the others; start with Windows */

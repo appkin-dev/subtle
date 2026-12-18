@@ -32,6 +32,8 @@ never leaves your PC.
 
 ## Also in the box
 
+- **Writing.** Type or paste a draft, polish it and translate it in one step.
+  Choose a style, add your own instructions and edit the result before copying it.
 - **Calls, live.** Zoom, Teams or Meet: every line appears as text with your
   translation under it and the speakers labelled, so you can keep up without
   asking them to repeat.
@@ -44,6 +46,14 @@ never leaves your PC.
   speakers and a translation, at the best quality.
 
 ![A call in Subtle: each English line with its Spanish translation below](landing/assets/img/meeting.webp)
+
+<details>
+<summary>Writing and language model settings</summary>
+
+![Writing with a Russian draft and an editable English result](docs/images/writing.png)
+![Settings for choosing languages and where the language model runs](docs/images/writing-settings.png)
+
+</details>
 
 ## Get it
 

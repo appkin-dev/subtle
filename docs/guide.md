@@ -94,6 +94,19 @@ rmdir /s /q "%LOCALAPPDATA%\io.github.muspelheim.subtle"   # models, settings, r
 rmdir /s /q "%LOCALAPPDATA%\subtle"                       # the venv for run.cmd
 ```
 
+## Writing
+
+Paste or type a draft of up to 4,000 characters in **Writing**. Choose the output
+language and style, then click **Rewrite** or press **Ctrl + Enter** in the draft.
+The default is polished English. Choose **Original language** to edit without
+translating, or **Translate only** for a faithful translation. Edit the result
+before you click **Copy**. **Clear** removes both texts.
+
+The language, style and optional **Writing instructions** are saved separately
+from dictation. Subtle keeps no draft history. Rewriting uses the language model
+in **Settings**. If you choose a provider or CLI, it receives the draft,
+instructions and vocabulary when you request a rewrite.
+
 ## How it works
 
 ```
@@ -232,11 +245,11 @@ In **Settings → Language model** you can choose, instead of Gemma on the
 computer, an API with your own key: Anthropic (Claude), OpenAI, Google Gemini,
 OpenRouter or any OpenAI-compatible server at an address (Ollama, LM Studio:
 they need no key). Everything Gemma did then goes through the API: meeting and
-file translation, dictation translation and polishing, notes. Gemma is then
+file translation, dictation translation and polishing, writing and notes. Gemma is then
 neither downloaded nor loaded, and all of it works where Gemma does not
 (macOS, Linux, weak hardware).
 
-- **What is sent.** The text of each request (a sentence, a dictation, a
+- **What is sent.** The text of each request (a sentence, a dictation, a draft, a
   transcript for notes) goes to the chosen provider, on its terms and at your
   cost. The audio never does: recognition always runs on the computer.
 - **The key** is kept in `api_keys.json` in the data folder, apart from

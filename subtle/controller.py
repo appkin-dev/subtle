@@ -19,7 +19,7 @@ from functools import partial
 from pathlib import Path
 
 from . import (asr, cloud, dictation, harness, languages, llm, mcp, models as catalog, notes, rules, store, system,
-               translate)
+               translate, writing)
 from .pipeline import LiveSession
 from .record import Recorder, markdown
 from .settings import Settings
@@ -66,6 +66,7 @@ class Controller:
         self.window = None                 # set by window.py
         self.pick_file = None              # set by window.py: native file dialog
         self.dictation = None              # set by hotkeys.py
+        self.writing = False               # a draft is being rewritten
         self.show_window = lambda: None    # set by window.py
         self.set_autostart = system.set_autostart  # the shell starts itself with the computer instead
         self.check_updates = None          # set in the installed app: asks its shell to check now
@@ -108,6 +109,7 @@ class Controller:
         with self.lock:
             return bool(self.session or self.starting or self.stopping or self.notes_queue
                         or (self.file_job and self.file_job.is_alive())
+                        or self.writing
                         or (self.dictation is not None and (self.dictation.busy or self.dictation.listening)))
 
     def after_use(self) -> None:
@@ -618,6 +620,7 @@ class Controller:
         return {**self.settings.snapshot(), "llm_keys": cloud.hints()}
 
     def api_settings(self, changes: dict) -> dict:
+        writing.validate(changes)
         changed = self.settings.update(changes)
         if changed.keys() & {"llm_provider", "llm_models", "llm_url"}:
             self._switch_llm()
@@ -817,6 +820,30 @@ class Controller:
             raise RuntimeError("Updates come with the installed app")
         self.check_updates()
         return {}
+
+    def api_rewrite(self, text: str) -> dict:
+        """One draft, returned only to the requesting window."""
+        if not text.strip():
+            raise ValueError("Enter some text first")
+        if len(text) > writing.MAX_TEXT:
+            raise ValueError(f"Work with up to {writing.MAX_TEXT:,} characters at a time")
+        if not llm.chosen():
+            raise RuntimeError(llm.NOT_CHOSEN)
+        with self.lock:
+            if self.writing or self.closing:
+                raise RuntimeError("The editor is busy")
+            self.writing = True
+        try:
+            self.models_for_use()
+            if not llm.running():
+                self._prepare_translator()
+                if not llm.running():
+                    raise RuntimeError(f"The language model is not available: {self.translator}")
+            return {"text": writing.rewrite(text, self.settings.snapshot())}
+        finally:
+            with self.lock:
+                self.writing = False
+            self.after_use()
 
     def api_dictations(self) -> list[dict]:
         return [{**d, "summary": dictation.summary(d["timings"])} for d in store.list_dictations()]
