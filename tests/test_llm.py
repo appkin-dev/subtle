@@ -306,10 +306,15 @@ def test_server_process_sits_in_a_job_that_kills_it_with_us():
         proc.kill()
 
 
-def test_runtime_is_windows_only(monkeypatch):
+def test_linux_uses_an_installed_llama_server_and_never_fetches_the_windows_archive(monkeypatch, tmp_path):
+    exe = tmp_path / "llama-server"
     monkeypatch.setattr(llm.sys, "platform", "linux")
-    with pytest.raises(RuntimeError, match="Windows"):
+    monkeypatch.setattr(llm.shutil, "which", lambda name: str(exe))
+    monkeypatch.setattr(llm, "_unpack", lambda *args: pytest.fail("downloaded Windows runtime"))
+    with pytest.raises(RuntimeError, match="Install llama-server"):
         llm.runtime()
+    exe.touch(mode=0o755)
+    assert llm.runtime() == exe
 
 
 # ---- the controller's side -----------------------------------------------------

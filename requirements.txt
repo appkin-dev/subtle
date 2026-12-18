@@ -1,8 +1,8 @@
 transcribe-cpp==0.6.0
 numpy==2.5.5
 soxr==1.2.0
-PyAudioWPatch==0.2.12.9
-pywebview==6.2.1
-pystray==0.19.5
+PyAudioWPatch==0.2.12.9; sys_platform == "win32"
+pywebview==6.2.1; sys_platform != "linux"
+pystray==0.19.5; sys_platform != "linux"
 pillow==13.0.0
-pynput==1.8.2
+pynput==1.8.2; sys_platform != "linux"

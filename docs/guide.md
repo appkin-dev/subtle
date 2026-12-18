@@ -2,9 +2,38 @@
 
 Everything the [README](../README.md) leaves out: the first start, where your data lives, how the pipeline works, Claude, your own API key, settings, speed and the known limits.
 
+## Ubuntu
+
+The [Ubuntu desktop package](development.md#ubuntu-2404-amd64) targets 64-bit
+Ubuntu 24.04 with the distribution's Python 3.12. Start **Subtle** from the app
+grid or run `subtle`. Change versions by installing a new package. Your settings,
+models and recordings live in `$XDG_DATA_HOME/io.github.muspelheim.subtle`,
+normally `~/.local/share/io.github.muspelheim.subtle`.
+
+- **Calls.** Select the output playing the call under **Meeting** and a separate
+  input under **My mic**. PipeWire with its PulseAudio service, or PulseAudio
+  itself, supplies both. Run `subtle --devices` to check the choices. Subtle
+  starts capturing a call only when you start a meeting.
+- **Language models.** For local Gemma, install a compatible llama.cpp
+  `llama-server` (target build `b12774`) on PATH or in `~/.local/bin`.
+  Subtle downloads the GGUF weights after you select the local model. You
+  can also configure an OpenAI-compatible local server, an API or a supported
+  command-line agent in **Settings → Language model**. An external provider
+  receives the text for processing. Speech recognition runs locally.
+- **Dictation.** Use **Start dictation**, then **Finish and copy**. Paste with
+  Ctrl+V. **Cancel** discards the current dictation. This works without global
+  keyboard monitoring or simulated keystrokes. The desktop launcher also offers
+  meeting and dictation actions. To run them from another app, add
+  `subtle --toggle-meeting` and `subtle --toggle-dictation` in Ubuntu's
+  **Settings → Keyboard → Custom Shortcuts**. Each shortcut toggles its action.
+- **Tray.** With an AppIndicator host the menu can reopen the window, control
+  meetings and dictation, and quit. Without one the app stays visible on
+  startup and closing the window quits. On Wayland a compositor can ignore
+  the request to stay on top.
+
 ## Install and the first start
 
-Subtle is for Windows only for now: there are no macOS or Linux builds.
+For Ubuntu, see [Ubuntu](#ubuntu). The following installer instructions cover Windows.
 
 **Download:**
 [Subtle-x64-setup.exe](https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe)

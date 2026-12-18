@@ -2,7 +2,7 @@
 
 Running it from source, the tests, the installers, updates and releases, and the site. For what the app does and how, see the [guide](guide.md).
 
-## Running it
+## Running on Windows
 
 You need Windows 10/11 and Python 3.12 (`py install 3.12`). Clone the
 repository and start `run.cmd`. On the first start (and after
@@ -10,6 +10,38 @@ repository and start `run.cmd`. On the first start (and after
 `%LOCALAPPDATA%\subtle\venv`, then opens the window. The rest is as for the
 installed app ("Install and the first start" in the [guide](guide.md), from the first start on): the models download, the
 data goes to the same folder, and the app does not update itself.
+
+## Ubuntu 24.04 (amd64)
+
+Build the Debian package with Python 3.12 and pip on Linux or Windows.
+The builder downloads hash-pinned Linux wheels. To reuse an existing
+directory of those wheels, pass `--wheels DIRECTORY`. The app uses the
+distribution's GTK 3 and WebKitGTK 4.1 bindings. Install on Ubuntu using apt
+so it resolves the desktop, audio and FFmpeg dependencies.
+
+```sh
+python3 packaging/build_ubuntu.py
+sudo apt install ./build/installers/subtle_*_amd64.deb
+subtle --devices
+subtle
+```
+
+For development on Ubuntu, start from the project folder instead.
+
+```sh
+sudo apt install python3-venv python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
+  gir1.2-ayatanaappindicator3-0.1 pulseaudio-utils ffmpeg libvulkan1 xdg-utils
+python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install -r requirements.txt
+./run.sh --devices
+./run.sh
+```
+
+See the [Ubuntu guide](guide.md#ubuntu) for the local language model and
+shortcuts. The tray uses Ayatana AppIndicator when the desktop has a host.
+To verify a new package, try a call with a headset, check the selected
+monitor and microphone separately, transcribe a file, and test the dictation
+clipboard and tray actions on both X11 and Wayland.
 
 ## Console mode
 

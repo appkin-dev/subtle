@@ -83,6 +83,10 @@
         <div class="dictation-card" id="dictation-card">
           <svg aria-hidden="true"><use href="#i-mic"/></svg>
           <div class="dictation-state" id="dictation-state">Ready</div>
+          <div class="kbd-row" id="dictation-controls" hidden>
+            <button class="btn primary" id="dictate">Start dictation</button>
+            <button class="btn" id="cancel-dictation" hidden>Cancel</button>
+          </div>
           <div class="kbd-row"><span class="kbd" id="dictation-hotkey"></span><span class="dim" id="dictation-mode-label"></span></div>
           <button class="btn small" id="voice-options" aria-controls="voice-fields" aria-expanded="false">Voice settings</button>
           <div class="fields wide" id="voice-fields" hidden>

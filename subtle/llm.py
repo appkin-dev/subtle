@@ -230,12 +230,20 @@ def name() -> str:
 
 
 def _exe() -> Path:
+    if sys.platform.startswith("linux"):
+        # A distribution or user installation. Never unpack the Windows Vulkan build here.
+        return Path(shutil.which("llama-server") or Path.home() / ".local/bin/llama-server")
     return catalog.data_dir() / "llama.cpp" / BUILD / "llama-server.exe"
+
+
+def server_installed() -> bool:
+    exe = _exe()
+    return exe.is_file() and os.access(exe, os.X_OK)
 
 
 def downloaded() -> bool:
     """Everything start() needs is here: it starts in seconds, not after a download."""
-    return _exe().exists() and catalog.downloaded(MODEL)
+    return server_installed() and catalog.downloaded(MODEL)
 
 
 def download(progress=lambda spec, done, total: None) -> None:
@@ -250,9 +258,15 @@ _unpacking = threading.Lock()  # a download at start-up and a start may both get
 
 
 def runtime(progress=lambda done, total: None) -> Path:
-    """llama-server.exe of the pinned build, downloaded and unpacked on first use."""
+    """The local llama.cpp server. Windows installs the pinned build on first use."""
+    if sys.platform.startswith("linux"):
+        exe = _exe()
+        if exe.is_file() and os.access(exe, os.X_OK):
+            return exe
+        raise RuntimeError(f"Install llama-server ({BUILD}) on PATH or in ~/.local/bin, "
+                           "or choose another language model in Settings")
     if sys.platform != "win32":
-        raise RuntimeError("The language model runs on Windows only")
+        raise RuntimeError("The local language model needs Windows or Linux")
     exe = _exe()
     folder = exe.parent
     with _unpacking:
