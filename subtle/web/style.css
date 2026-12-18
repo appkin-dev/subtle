@@ -306,6 +306,8 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 3px; p
 #live-reply { flex: none; max-height: 45%; overflow-y: auto; margin: 0 18px 10px; padding: 12px 16px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line-2); }
 .notes-card .reply-card { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line-2); }
 .reply-card { overflow-wrap: anywhere; }
+.live-summary p { margin: 4px 0 0; color: var(--dim); overflow-wrap: anywhere; }
+.live-summary + .reply-card { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line-2); }
 .reply-card .page-head { gap: 12px; }
 .reply-card p { margin: 4px 0; }
 .reply-question { display: flex; align-items: baseline; gap: 10px; margin: 10px 0 8px; }

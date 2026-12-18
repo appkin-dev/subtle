@@ -38,9 +38,9 @@ never leaves your PC.
 - **Notes that write themselves.** A few seconds after the call: the summary,
   the decisions, what you promised and what they promised. Click any item to
   jump to that moment in the recording.
-- **Suggested replies.** Turn them on in Settings for a short recap and two
-  possible answers with translations when someone needs your input. Review
-  open questions in History after the call.
+- **Meeting summary and replies.** Follow a running recap while people talk.
+  Turn on **Suggest replies** for two translated answers or ways to continue
+  after you speak. Review open questions in History after the call.
 - **Ask Claude about your meetings.** Turn on access over MCP, then ask "What
   did we decide about the release?" in Claude Desktop or Claude Code.
 - **Files.** Drop in an interview or a recorded call and get a transcript with

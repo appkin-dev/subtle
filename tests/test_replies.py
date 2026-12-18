@@ -80,11 +80,13 @@ def test_live_uses_only_recent_context_and_validates_both_drafts(monkeypatch):
 def test_unsubstantiated_or_incomplete_advice_is_not_shown(monkeypatch, item):
     monkeypatch.setattr(llm, "complete", lambda *a, **k: answer(item) if item else answer())
     lines = [{"text": "My question?", "at": 0, "speaker": "me"}, {"text": QUESTION, "at": 1, "speaker": 2}]
-    assert replies.live(lines, "ru", "en") is None
+    result = replies.live(lines, "ru", "en")
+    assert result["requests"] == [] and result["summary"] == SUMMARY
 
 
 def test_off_and_no_model_make_no_requests_and_settings_persist(app, monkeypatch):
     start(app)
+    app.api_settings({"live_summary": False})
     called = []
     monkeypatch.setattr(llm, "complete", lambda *a, **k: called.append(a))
     app._on_session_event("call", "sentence", 1, QUESTION, "en-US")
@@ -96,12 +98,12 @@ def test_off_and_no_model_make_no_requests_and_settings_persist(app, monkeypatch
     saved = Settings()
     assert [saved[k] for k in ("reply_enabled", "reply_language", "reply_translation", "file_target",
                                "target_language")] == [True, "fr", "uk", "de", "ru"]
-    for change in ({"reply_enabled": "no"}, {"file_target": "zz"}, {"reply_language": None}):
+    for change in ({"live_summary": "yes"}, {"reply_enabled": "no"}, {"file_target": "zz"}, {"reply_language": None}):
         with pytest.raises(ValueError):
             app.api_settings(change)
 
 
-def test_partial_mic_and_previous_calls_never_trigger_or_leak_into_a_prompt(app, monkeypatch):
+def test_both_speakers_trigger_drafts_but_no_partials_or_previous_calls_leak(app, monkeypatch):
     calls = []
 
     def complete(system, user, **kwargs):
@@ -119,17 +121,19 @@ def test_partial_mic_and_previous_calls_never_trigger_or_leak_into_a_prompt(app,
     event("call", "sentence", 2, "Hello.", "en-US")
     event("call", "speaker", 2, "me")
     wait(app)
-    assert not calls
+    assert calls == [[{"line": 1, "speaker": "Me", "text": "Hello."}]]
+    assert app.reply["follow_up"] and len(app.reply["requests"][0]["options"]) == 2
     event("call", "sentence", 3, "The report is ready.", "en-US")
     event("call", "sentence", 4, QUESTION, "en-US")
     wait(app)
-    assert [[s["text"] for s in lines] for lines in calls] == [["Hello.", "The report is ready.", QUESTION]]
+    assert [s["text"] for s in calls[-1]] == ["Hello.", "The report is ready.", QUESTION]
     assert app.reply["requests"][0]["source"] == QUESTION
     event("call", "sentence", 5, "I can check.", "en-US")
-    assert app.events[-1] == {"type": "reply", "result": None}
+    assert app.reply["summary"] == SUMMARY and not app.reply["requests"]
     event("call", "speaker", 5, "me")
     wait(app)
-    assert app.reply is None and len(calls) == 1
+    assert app.reply["follow_up"] and len(calls) == 3
+    assert app.reply["requests"][0]["source"] == "I can check."
 
 
 def test_translation_and_both_replies_arrive_while_the_call_is_still_running(app, tmp_path, monkeypatch):
@@ -139,9 +143,9 @@ def test_translation_and_both_replies_arrive_while_the_call_is_still_running(app
     calls = []
 
     def complete(system, user, **kwargs):
-        if kwargs.get("schema") is replies.SCHEMA:
+        if kwargs.get("schema") in (replies.SCHEMA, replies.FOLLOW_UP):
             calls.append(user)
-            return answer(request())
+            return answer(request(len(json.loads(user)["lines"])))
         return TRANSLATION
 
     monkeypatch.setattr(llm, "complete", complete)
@@ -167,7 +171,9 @@ def test_translation_and_both_replies_arrive_while_the_call_is_still_running(app
         session._sentence("Let me check.", "en-US", SAMPLE_RATE, 2 * SAMPLE_RATE)
         wait(app)
         assert app.lines[-1]["speaker"] == "me"
-        assert app.status()["recording"] and app.reply is None and len(calls) == 1
+        assert app.status()["recording"] and app.reply["follow_up"] and len(calls) == 2
+        assert len(app.reply["requests"][0]["options"]) == 2
+        assert json.loads(calls[-1])["previous_summary"] == SUMMARY
     finally:
         session.translator.close()
         session.translator.thread.join(2)
@@ -194,7 +200,7 @@ def test_a_slow_reply_cannot_overwrite_a_new_turn(app, monkeypatch, interrupt):
     if interrupt == "stop":
         app.api_stop()
     elif interrupt == "disable":
-        app.api_settings({"reply_enabled": False})
+        app.api_settings({"reply_enabled": False, "live_summary": False})
     elif interrupt == "clear":
         app.api_clear()
     else:
@@ -204,8 +210,10 @@ def test_a_slow_reply_cannot_overwrite_a_new_turn(app, monkeypatch, interrupt):
     release.set()
     wait(app)
     results = [e["result"] for e in app.events if e["type"] == "reply"]
-    if interrupt == "new":
-        assert len(results) == 1 and results[0]["requests"][0]["source"] == "What about June?"
+    if interrupt in ("new", "mic"):
+        assert len(results) == 2 and results[0]["summary"] == SUMMARY and not results[0]["requests"]
+        assert results[-1]["requests"][0]["source"] == "What about June?"
+        assert results[-1]["follow_up"] == (interrupt == "mic")
     else:
         assert results == [] and app.reply is None and len(calls) == 1
 
@@ -221,7 +229,66 @@ def test_live_error_is_recoverable(app, monkeypatch):
     assert "error" in app.reply
     app._on_session_event("call", "sentence", 2, "It's all sorted.", "en-US")
     wait(app)
-    assert app.reply is None
+    assert app.reply["summary"] == SUMMARY and not app.reply["requests"]
+
+
+def test_live_summary_alone_tracks_decisions_and_survives_model_errors(app, monkeypatch):
+    start(app)
+    assert app.settings["live_summary"] and not app.settings["reply_enabled"]
+    monkeypatch.setattr(replies, "PAUSE", 0)
+    calls = []
+
+    def complete(system, user, schema, **kwargs):
+        assert schema is replies.SUMMARY and "Russian" in system
+        calls.append(json.loads(user))
+        if len(calls) == 2:
+            raise RuntimeError("offline")
+        return json.dumps({"summary": SUMMARY})
+
+    monkeypatch.setattr(llm, "complete", complete)
+    for n in range(3):
+        app._on_session_event("call", "sentence", n, "The report is ready.", "en-US")
+        wait(app)
+        assert app.reply["summary"] == SUMMARY and not app.reply["requests"]
+        assert ("error" in app.reply) == (n == 1)
+    assert calls[-1]["previous_summary"] == SUMMARY
+    app.api_clear()
+    app._on_session_event("call", "sentence", 4, "A new topic.", "en-US")
+    wait(app)
+    assert "previous_summary" not in calls[-1]
+
+
+def test_external_providers_need_explicit_opt_in_for_extra_live_requests(tmp_path, monkeypatch):
+    monkeypatch.setattr(models, "data_dir", lambda: tmp_path)
+    settings = Settings()
+    settings.update({"llm_provider": "openai", "welcome_done": True})
+    assert not settings.snapshot()["live_summary"]
+    settings.update({"live_summary": True})
+    assert Settings()["live_summary"]
+
+
+def test_disable_summary_keeps_follow_ups_available(app, monkeypatch):
+    start(app)
+    app.api_settings({"live_summary": False, "reply_enabled": True})
+    monkeypatch.setattr(replies, "PAUSE", 0.02)
+    monkeypatch.setattr(llm, "complete", lambda *a, **k: answer(request()))
+    app._on_session_event("call", "sentence", 1, "Let me check.", "en-US")
+    app._on_session_event("call", "speaker", 1, "me")
+    wait(app)
+    assert not app.reply["summary"] and app.reply["follow_up"] and app.reply["requests"]
+
+
+def test_long_turns_do_not_starve_the_summary(app, monkeypatch):
+    start(app)
+    monkeypatch.setattr(replies, "PAUSE", 30)
+    monkeypatch.setattr(replies, "MAX_WAIT", 0.12)
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: answer())
+    app._on_session_event("call", "sentence", 1, "First.", "en-US")
+    first = app.reply_turn[1]
+    app._on_session_event("call", "sentence", 2, "Second.", "en-US")
+    assert app.reply_turn[1] == first
+    wait(app)
+    assert app.reply["summary"] == SUMMARY
 
 
 def test_model_start_failure_does_not_restart_the_download_for_each_sentence(app, monkeypatch):

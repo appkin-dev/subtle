@@ -15,6 +15,7 @@ DEFAULTS = {
     "speech_language": None,     # locale such as "en-US"; None = detect
     "target_language": None,     # translation target; None = transcribe only. The welcome asks
     "file_target": "meeting",    # follow meetings, a separate language, or None for transcription only
+    "live_summary": None,        # automatic locally or when the user opted into live replies
     "reply_enabled": False,      # opt in to additional model requests during calls and after recording
     "reply_language": "en",      # the two drafts
     "reply_translation": None,   # summary and translations follow the transcript target by default
@@ -75,7 +76,12 @@ class Settings:
 
     def __getitem__(self, key):
         with self.lock:
-            return self.values[key]
+            return self._value(key)
+
+    def _value(self, key):
+        if key == "live_summary" and self.values[key] is None:
+            return self.values["llm_provider"] == "local" or self.values["reply_enabled"]
+        return self.values[key]
 
     def update(self, changes: dict) -> dict:
         """Apply the known keys of `changes`, save, and return what changed."""
@@ -84,8 +90,9 @@ class Settings:
                 continue
             if changes[key] not in languages.TARGET and not (key == "file_target" and changes[key] == "meeting"):
                 raise ValueError("Choose a supported language")
-        if "reply_enabled" in changes and not isinstance(changes["reply_enabled"], bool):
-            raise ValueError("Choose whether to suggest replies")
+        for key in ("reply_enabled", "live_summary"):
+            if key in changes and not isinstance(changes[key], bool):
+                raise ValueError("Choose whether to enable the meeting feature")
         with self.lock:
             changed = {k: v for k, v in changes.items() if k in DEFAULTS and self.values[k] != v}
             self.values.update(changed)
@@ -99,4 +106,4 @@ class Settings:
 
     def snapshot(self) -> dict:
         with self.lock:
-            return dict(self.values)
+            return {**self.values, "live_summary": self._value("live_summary")}

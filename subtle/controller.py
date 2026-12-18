@@ -62,6 +62,8 @@ class Controller:
         self.lines: list[dict] = []
         self.reply_changed = threading.Condition(self.lock)
         self.reply_turn: tuple[str, float] | None = None  # session and earliest time to check this turn
+        self.reply_epoch = 0  # invalidates in-flight summaries on clear, stop and settings changes
+        self.reply_deadline = 0.0
         self.reply_job: threading.Thread | None = None
         self.reply: dict | None = None
         self.partials: dict[int, str] = {}
@@ -461,7 +463,7 @@ class Controller:
             except Exception:
                 pass  # the session's threads say so
             try:
-                if s["target_language"] or (s["reply_enabled"] and llm.chosen()):
+                if s["target_language"] or ((s["live_summary"] or s["reply_enabled"]) and llm.chosen()):
                     self._prepare_translator()
             finally:
                 loaded.set()
@@ -490,6 +492,7 @@ class Controller:
             if session is None:
                 return self.status()
             self.stopping, self.stops_at = True, None
+            recap = (self.reply or {}).get("summary")
             self._cancel_reply()
         self.emit("status", **self.status())
         try:
@@ -498,7 +501,7 @@ class Controller:
             with self.lock:
                 self.stopping = False
                 self.partials.clear()
-        self.emit("session", started=False, id=session.recorder.id, folder=str(session.recorder.folder))
+        self.emit("session", started=False, id=session.recorder.id, folder=str(session.recorder.folder), recap=recap)
         # Live preview and speakers only serve meetings (speakers files too): freed now,
         # the rest after `unload_after_min`.
         self.models.close("live", "diar", unless=lambda: bool(
@@ -598,6 +601,8 @@ class Controller:
 
     def _cancel_reply(self) -> None:
         """Under self.lock. Also invalidate a request that has already reached the model."""
+        self.reply_epoch += 1
+        self.reply_deadline = 0.0
         self.reply_turn = None
         self.reply_changed.notify_all()
         if self.reply is not None:
@@ -610,14 +615,19 @@ class Controller:
         with self.reply_changed:
             if not self.session or self.session.recorder.id != session_id or self.closing:
                 return
-            if not self.settings["reply_enabled"] or not llm.chosen():
+            if not (self.settings["live_summary"] or self.settings["reply_enabled"]) or not llm.chosen():
                 return
-            if not self.lines or self.lines[-1]["speaker"] == "me":
-                self._cancel_reply()
+            if not self.lines or self.lines[-1]["session"] != session_id:
                 return
-            if self.reply is not None:
-                self._cancel_reply()  # do not show an old answer while checking a new turn
-            self.reply_turn = (session_id, time.monotonic() + replies.PAUSE)
+            if self.reply and (self.reply.get("requests") or self.reply.get("error")):
+                # Retire stale drafts, keeping the last good recap until its replacement arrives.
+                summary = self.reply.get("summary")
+                self.reply = {"summary": summary, "requests": []} if summary else None
+                self.emit("reply", result=self.reply)
+            now = time.monotonic()
+            if not self.reply_deadline:
+                self.reply_deadline = now + replies.MAX_WAIT
+            self.reply_turn = (session_id, min(now + replies.PAUSE, self.reply_deadline))
             self.reply_changed.notify_all()
             if self.reply_job is None:
                 self.reply_job = threading.Thread(target=self._reply_worker, name="replies", daemon=True)
@@ -634,9 +644,13 @@ class Controller:
                 if (delay := deadline - time.monotonic()) > 0:
                     self.reply_changed.wait(delay)
                     continue
+                self.reply_deadline = 0.0
+                epoch = self.reply_epoch
                 lines = [dict(line) for line in self.lines[-replies.CONTEXT:] if line["session"] == session]
                 read = self.settings["reply_translation"] or self.session.target or "ru"
                 write = self.settings["reply_language"]
+                summarize, suggest = self.settings["live_summary"], self.settings["reply_enabled"]
+                previous = (self.reply or {}).get("summary", "")
             try:
                 if not llm.running() and self.translator == "idle":
                     self._prepare_translator()
@@ -645,14 +659,23 @@ class Controller:
                         continue
                     if not llm.running() and self.translator not in ("loading", "ready"):
                         raise RuntimeError(f"The language model is not available: {self.translator}")
-                result = replies.live(lines, read, write)
+                result = replies.live(lines, read, write, previous=previous, suggest=suggest, summarize=summarize)
             except Exception as e:
-                result = {"error": str(e)}
+                result = {"error": str(e), "requests": []}
             with self.lock:
-                if turn is self.reply_turn and not self.closing:
+                if epoch != self.reply_epoch or self.closing:
+                    continue
+                if turn is not self.reply_turn:
+                    # A newer line is waiting. The completed recap is still useful during long turns.
+                    if not summarize or not result.get("summary"):
+                        continue
+                    result = {"summary": result["summary"], "requests": []}
+                else:
                     self.reply_turn = None
-                    self.reply = result
-                    self.emit("reply", result=result)
+                if summarize and not result.get("summary"):
+                    result["summary"] = previous
+                self.reply = result if result.get("summary") or result["requests"] or result.get("error") else None
+                self.emit("reply", result=self.reply)
         if not self.session:
             self.after_use()
 
@@ -691,12 +714,15 @@ class Controller:
 
     def api_settings(self, changes: dict) -> dict:
         changed = self.settings.update(changes)
-        if changed.keys() & {"reply_enabled", "reply_language", "reply_translation",
-                             "llm_provider", "llm_models", "llm_url"}:
+        reset_live = changed.keys() & {"live_summary", "reply_enabled", "reply_language", "reply_translation",
+                                      "llm_provider", "llm_models", "llm_url"}
+        if reset_live:
             with self.lock:
                 self._cancel_reply()
         if changed.keys() & {"llm_provider", "llm_models", "llm_url"}:
             self._switch_llm()
+        if reset_live and (session := self.session):
+            self._reply_changed(session.recorder.id)
         if "preferred_languages" in changed and (session := self.session):
             session.asr.preferred = changed["preferred_languages"]  # from the next stretch of speech on
         if "speech_language" in changed and (session := self.session):
