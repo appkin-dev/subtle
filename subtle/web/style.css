@@ -240,8 +240,9 @@ option { background: var(--panel); }
 .item .acts { display: flex; gap: 6px; }
 .empty { color: var(--faint); padding: 22px 4px; }
 
-/* dictation */
 #dictation-try { max-width: none; min-height: 82px; padding: 10px 12px; }
+
+/* dictation */
 .dictation-card { display: flex; flex-direction: column; gap: 14px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
 .dictation-state { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
 .dictation-state::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--faint); }

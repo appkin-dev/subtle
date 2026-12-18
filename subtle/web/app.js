@@ -315,13 +315,16 @@ const RENDER = {
     el.textContent = { ready: "Ready", listening: "Listening…", working: `${S.dictationStep || "Transcribing"}…` }[state] || state;
     $("#dictation-hotkey").textContent = prettyKey(s.hotkey_dictation);
     if (S.platform === "linux") {
-      $("#view-dictation .lead").textContent = "Start dictation, speak, then finish to copy the result. Paste it with Ctrl+V.";
+      const preview = $("#view-dictation .try-box span");
+      if (preview) {
+        $("#view-dictation .lead").textContent = "Start dictation, speak, then finish to copy the result. Paste it with Ctrl+V.";
+        preview.textContent = "Latest dictation";
+      }
       $("#dictation-hotkey").parentElement.hidden = true;
       $("#dictation-controls").hidden = false;
       $("#dictate").disabled = state === "working";
       $("#dictate").textContent = state === "listening" ? "Finish and copy" : "Start dictation";
       $("#cancel-dictation").hidden = state !== "listening";
-      $("#view-dictation .try-box span").textContent = "Latest dictation";
       $("#dictation-target").previousElementSibling.textContent = "Output language";
     }
     $("#dictation-mode-label").textContent = s.dictation_mode === "toggle" ? "press to start, press again to type" : "hold while you speak";
@@ -594,7 +597,15 @@ const ON = {
   dictation(e) {
     S.dictationState = e.state;
     if (S.platform === "linux" && e.result) {
-      $("#dictation-try").value = e.result.typed || e.result.text || "";
+      const input = $("#dictation-try"), text = e.result.typed || e.result.text || "";
+      if (input.closest(".try-box")) {
+        input.value = text;
+      } else if (text && S.view === "dictation") {
+        const before = input.value.slice(0, input.selectionStart), after = input.value.slice(input.selectionEnd);
+        const insert = (/\S$/.test(before) ? " " : "") + text + (/^\S/.test(after) ? " " : "");
+        input.setRangeText(insert, input.selectionStart, input.selectionEnd, "end");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
       if (e.result.typed) toast("Copied");
     }
     if (e.state !== "working") S.dictationStep = null; else if (e.step) S.dictationStep = e.step;
