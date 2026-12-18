@@ -32,8 +32,9 @@ never leaves your PC.
 
 ## Also in the box
 
-- **Write & dictate.** Type, paste or dictate into one draft. Polish and translate it in one step.
-  Choose a style, add your own instructions and edit the result before copying it.
+- **Write & dictate.** Choose one output language, style and set of instructions for
+  typing and speech. Combine both in a draft and press `Ctrl + Enter` to rewrite it.
+  In other apps the dictation shortcut produces the finished text immediately.
 - **Calls, live.** Zoom, Teams or Meet: every line appears as text with your
   translation under it and the speakers labelled, so you can keep up without
   asking them to repeat.
@@ -53,16 +54,16 @@ never leaves your PC.
 
 ![A translated question and two possible replies with Russian translations](docs/images/replies.png)
 ![A saved recording with the summary, open question and reply drafts](docs/images/reply-review.png)
-![Separate translation and reply language settings](docs/images/replies-settings.png)
+![Live summary, reply language and translation settings](docs/images/replies-settings.png)
 
 </details>
 
 ![A call in Subtle: each English line with its Spanish translation below](landing/assets/img/meeting.webp)
 
 <details>
-<summary>Voice controls and language model settings</summary>
+<summary>Shared writing preferences and language model settings</summary>
 
-![Voice settings and recent dictations in the draft editor](docs/images/voice.png)
+![Shared language, style and custom instructions above a dictated draft](docs/images/voice.png)
 ![Settings for choosing languages and where the language model runs](docs/images/writing-settings.png)
 
 </details>
@@ -89,8 +90,8 @@ hears the call a second time.
 The [Ubuntu build instructions](docs/development.md#ubuntu-2404-amd64)
 cover the desktop package and running from source. Subtle reads the selected
 output monitor and microphone separately through PulseAudio or PipeWire.
-Use **Dictation → Start dictation → Finish and copy** to dictate on Wayland
-or X11. Paste with Ctrl+V. See the [Ubuntu guide](docs/guide.md#ubuntu)
+Use **Write & dictate → Dictate to draft** to compose a message. The desktop
+shortcut copies the finished text on Wayland and X11. See the [Ubuntu guide](docs/guide.md#ubuntu)
 for local translation, keyboard shortcuts and tray support.
 
 <details>

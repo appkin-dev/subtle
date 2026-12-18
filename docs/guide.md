@@ -20,8 +20,9 @@ normally `~/.local/share/io.github.muspelheim.subtle`.
   can also configure an OpenAI-compatible local server, an API or a supported
   command-line agent in **Settings → Language model**. An external provider
   receives the text for processing. Speech recognition runs locally.
-- **Dictation.** Use **Start dictation**, then **Finish and copy**. Paste with
-  Ctrl+V. **Cancel** discards the current dictation. This works without global
+- **Dictation.** Use **Dictate to draft**, then **Finish dictation** to add
+  speech to the draft. The desktop shortcut copies the finished text for
+  pasting with Ctrl+V. **Cancel** discards the current dictation. This works without global
   keyboard monitoring or simulated keystrokes. The desktop launcher also offers
   meeting and dictation actions. To run them from another app, add
   `subtle --toggle-meeting` and `subtle --toggle-dictation` in Ubuntu's
@@ -125,22 +126,29 @@ rmdir /s /q "%LOCALAPPDATA%\subtle"                       # the venv for run.cmd
 
 ## Write & dictate
 
-Type, paste or dictate into the same **Draft** box in **Write & dictate**.
-On Windows, focus the box and use your dictation shortcut. **Voice settings**
-controls the spoken language and how the shortcut writes in any app. Select
-**Insert** beside a recent dictation to bring its original words into the
-draft at the cursor. **Copy** beside the draft copies it as it stands.
+Choose **Output language**, **Style** and optional **Custom instructions** once.
+They apply to both typed drafts and dictation in other apps. **Spoken language**
+only controls speech recognition. The default output is polished English.
+Choose **Concise**, **Professional** or **Friendly** to change the tone.
+**Word for word** translates literally. With **Original language** it keeps
+your text unchanged and requires no language model.
 
-Rewrite up to 4,000 characters at a time. Choose the output
-language and style, then click **Rewrite** or press **Ctrl + Enter** in the draft.
-The default is polished English. Choose **Original language** to edit without
-translating, or **Translate only** for a faithful translation. Edit the result
-before you click **Copy**. **Clear** removes both texts.
+Type or paste into **Draft**. To add speech, focus the draft and hold
+`Ctrl + Shift + Space` on Windows or use **Dictate to draft** on Ubuntu.
+Your original words appear at the cursor. **Insert** does the same for a
+recent dictation. Press **Ctrl + Enter** to process the whole draft once
+(up to 4,000 characters). You can edit the result before choosing **Copy**.
+**Clear** removes both texts.
 
-The language, style and optional **Writing instructions** are saved separately
-from dictation. Subtle keeps no draft history. Rewriting uses the language model
-in **Settings**. If you choose a provider or CLI, it receives the draft,
-instructions and vocabulary when you request a rewrite.
+In another app, the shortcut applies the same preferences immediately. Windows
+inserts the result at the cursor. Ubuntu copies it to the clipboard.
+On upgrade, an explicitly saved dictation choice takes precedence over an
+editor preference for the same field.
+
+Typed drafts have no history. Voice recordings follow **Keep dictations**.
+An external provider or CLI receives the text and any applicable instructions
+and vocabulary when you rewrite a draft or use the shortcut for model-assisted
+dictation outside the editor.
 
 ## How it works
 
@@ -355,7 +363,7 @@ neither downloaded nor loaded, and all of it works where Gemma does not
 | Live summary | on with local Gemma or enabled suggestions |
 | Vocabulary | terms for the final model (Zloud, AJI, names) |
 | Corrections | phrase replacement rules, added from your edits |
-| Dictation style | Polished (well-formed text) or Word for word |
+| Writing and dictation style | Polished by default, Concise, Professional, Friendly or Word for word |
 | Dictation pill | on |
 | Hotkeys in full-screen apps | off: in a game, a full-screen video or a presentation the keys go to them |
 | Keep dictations | on: the text word for word and as pasted, the audio, the step times |

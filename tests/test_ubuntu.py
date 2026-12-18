@@ -122,11 +122,12 @@ def test_desktop_dictation_controls(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="Ubuntu"):
         app.api_dictate("start")
     events = []
-    app.dictation = SimpleNamespace(press=lambda: events.append("listen"), release=lambda: events.append("finish"),
+    app.dictation = SimpleNamespace(press=lambda to_draft=False: events.append("draft" if to_draft else "listen"),
+                                    release=lambda: events.append("finish"),
                                     cancel=lambda: events.append("cancel"))
-    for action in ("start", "finish", "start", "cancel"):
+    for action in ("start", "finish", "start_draft", "finish", "start", "cancel"):
         app.api_dictate(action)
-    assert events == ["listen", "finish", "listen", "cancel"]
+    assert events == ["listen", "finish", "draft", "finish", "listen", "cancel"]
     with pytest.raises(ValueError):
         app.api_dictate("unknown")
 

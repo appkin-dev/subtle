@@ -382,7 +382,9 @@ class Controller:
             self.models.final
         except Exception:
             return  # the release tries again and reports it
-        if self.settings["dictation_style"] == "polish" or self.settings["dictation_target"]:
+        if self.dictation is not None and self.dictation.to_draft:
+            return  # The editor only needs speech recognition until Rewrite.
+        if self.settings["dictation_style"] != "exact" or self.settings["dictation_target"]:
             self.prepare_llm()
 
     def prepare_llm(self) -> None:
@@ -872,6 +874,8 @@ class Controller:
             raise RuntimeError("Use the Ubuntu desktop window for dictation")
         if action == "start":
             self.dictation.press()
+        elif action == "start_draft":
+            self.dictation.press(to_draft=True)
         elif action == "finish":
             self.dictation.release()
         elif action == "cancel":
@@ -950,12 +954,18 @@ class Controller:
         self.check_updates()
         return {}
 
+    def api_dictate_to_draft(self, capture_id: int) -> bool:
+        return self.dictation is not None and self.dictation.route_to_draft(capture_id)
+
     def api_rewrite(self, text: str) -> dict:
         """One draft, returned only to the requesting window."""
         if not text.strip():
             raise ValueError("Enter some text first")
         if len(text) > writing.MAX_TEXT:
             raise ValueError(f"Work with up to {writing.MAX_TEXT:,} characters at a time")
+        settings = self.settings.snapshot()
+        if settings["dictation_style"] == "exact" and not settings["dictation_target"]:
+            return {"text": text}
         if not llm.chosen():
             raise RuntimeError(llm.NOT_CHOSEN)
         with self.lock:
@@ -968,7 +978,7 @@ class Controller:
                 self._prepare_translator()
                 if not llm.running():
                     raise RuntimeError(f"The language model is not available: {self.translator}")
-            return {"text": writing.rewrite(text, self.settings.snapshot())}
+            return {"text": writing.rewrite(text, settings)}
         finally:
             with self.lock:
                 self.writing = False

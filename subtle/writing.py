@@ -1,4 +1,4 @@
-"""Polish and translate an existing draft in one request, without any speech processing."""
+"""Output preferences for drafts and dictation, and single-pass rewriting."""
 
 from __future__ import annotations
 
@@ -12,27 +12,29 @@ STYLES = {
     "concise": "Use short, direct sentences and remove repetition. Keep all important details.",
     "professional": "Use clear, courteous language for a professional audience.",
     "friendly": "Use a warm, conversational tone.",
-    "translate": "Translate faithfully without changing the tone or rewriting the content.",
+    "exact": "Translate faithfully without changing the tone or rewriting the content.",
 }
 SCHEMA = {"type": "object", "properties": {"text": {"type": "string"}},
           "required": ["text"], "additionalProperties": False}
 
 
 def validate(settings: dict) -> None:
-    target = settings.get("writing_target")
+    target = settings.get("dictation_target")
     if target is not None and target not in languages.TARGET:
         raise ValueError("Choose a supported writing language")
-    if "writing_style" in settings and settings["writing_style"] not in STYLES:
+    if "dictation_style" in settings and settings["dictation_style"] not in STYLES:
         raise ValueError("Choose a writing style")
     instructions = settings.get("writing_instructions", "")
     if not isinstance(instructions, str) or len(instructions) > 500:
         raise ValueError("Use up to 500 characters for writing instructions")
 
 
-def rewrite(text: str, settings: dict) -> str:
+def rewrite(text: str, settings: dict, *, spoken: bool = False) -> str:
     validate(settings)
-    language = languages.name(settings["writing_target"]) or "the draft's original language"
-    style = STYLES[settings["writing_style"]]
+    language = languages.name(settings["dictation_target"]) or "the draft's original language"
+    style = STYLES[settings["dictation_style"]]
+    if spoken and settings["dictation_style"] != "exact":
+        style += " Remove speech fillers, false starts and slips the speaker corrected."
     system = f"""You edit written drafts. {style}
 Write the finished text in {language}. Keep the meaning, facts, names, numbers, links,
 code, placeholders, paragraphs and list structure. Do not invent commitments.
