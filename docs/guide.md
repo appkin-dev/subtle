@@ -8,7 +8,9 @@ Everything the [README](../README.md) leaves out: the first start, where your da
 
 - Windows:
   [Subtle-x64-setup.exe](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe)
-  (about 50 MB);
+  (about 8 MB), or the program alone, to run from anywhere without installing:
+  [Subtle-x64.exe](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.exe)
+  (about 28 MB; it does not update itself);
 - Linux:
   [Subtle-amd64.AppImage](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.AppImage)
   (about 140 MB);
@@ -143,12 +145,14 @@ uninstall Subtle in Windows Settings → Apps → Installed apps (on Windows 10,
 Apps & features). The uninstaller closes Subtle and waits for it to save a
 meeting in progress. Tick **Delete the application data** to erase the models,
 settings and recordings too; leave it unticked to keep them for a later
-install. By hand (and for `run.cmd`):
+install. By hand:
 
 ```
 rmdir /s /q "%LOCALAPPDATA%\io.github.muspelheim.subtle"   # models, settings, recordings
-rmdir /s /q "%LOCALAPPDATA%\subtle"                       # the venv for run.cmd
 ```
+
+The program alone (`Subtle-x64.exe`, without the installer) is uninstalled by deleting
+it; turn off start with Windows in its Settings first.
 
 ## Write & dictate
 
@@ -461,8 +465,6 @@ before and after guessing words and choosing threads (below):
   beginning (with a cloud API, longer than several hours). Edits to the text
   do not update the notes: press "Redo notes".
 - Hiding works for Claude only; Subtle's own search still shows the meeting.
-- When `run.cmd` runs from a project in WSL, the MCP server for Claude runs
-  from `\\wsl.localhost\...`, so WSL must be available.
 - The "on the CPU" mark in the dictation timings appears only if the language
   model went to the processor entirely. If only some of its layers fit in the
   graphics card, there is no mark, although the processor does most of the
@@ -477,7 +479,6 @@ before and after guessing words and choosing threads (below):
   not let keyboard events into them). If the clipboard holds a picture or
   files, the text is typed character by character, so as not to overwrite
   them.
-- Under `run.cmd`, start with Windows writes the path of `run.cmd` to the
-  registry. While the project lives in WSL that path is
-  `\\wsl.localhost\...`, and signing in to Windows starts WSL. To not depend on WSL, copy the project folder into
-  Windows (say `C:\Subtle`) and run `run.cmd` from there.
+- The program alone (`Subtle-x64.exe`) does not update itself, and start with
+  Windows and Claude's MCP server use the path it has: after moving it, turn start with
+  Windows off and on, and add it to Claude again.

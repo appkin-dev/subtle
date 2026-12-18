@@ -1,6 +1,6 @@
 //! The dictation indicator on the Mac and under X11: a small pill at the bottom of the
 //! screen, above every window, while Subtle listens and works. The core says what it shows
-//! (subtle/overlay.py; on Windows it draws the pill itself). It must never take focus or a
+//! (overlay.rs; on Windows it draws the pill itself, pill_windows.rs). It must never take focus or a
 //! click: the text has to land where the user is typing. It is also kept out of screen
 //! captures where the system can (the Mac), so a shared screen in a call does not show it.
 

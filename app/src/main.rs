@@ -1,472 +1,352 @@
-//! Subtle's shell: the window, the tray, one running copy, starting with the
-//! computer, and the installer. Everything else is the core (`subtle-core
-//! --core`, the Python app packaged by PyInstaller), started here as a child:
-//! its stdout tells the shell where its UI is served and what changes
-//! ("ready", "status", "settings", "error", "show" JSON lines), its stdin takes
-//! the shell's commands ({"call": "toggle_meeting"}, {"call": "quit"}). The
-//! window shows the page the core serves on 127.0.0.1. Updates: update.rs.
+//! Subtle: live captions, translation, dictation and meeting notes, on your computer.
+//! One program: the window and the tray (shell.rs) around the core (controller.rs),
+//! with the speech engine (transcribe.cpp) linked in.
+//!
+//!     subtle                 the app (in the tray with --hidden)
+//!     subtle --browser       the same UI in your browser: prints its address (--port N)
+//!     subtle --file a.wav    run a recording through the same pipeline, print to the console
+//!                            (--lang de-DE, --to ru|off, --final MODEL, --vocab "A,B", --fast)
+//!     subtle --devices       the audio devices (* marks the defaults)
+//!     subtle --probe 5       5 s from the speakers and the microphone: how much sound came in
+//!     subtle mcp             Claude's read-only view of the meetings (an MCP server on stdio)
+//!     subtle --dictate       toggle dictation in the Subtle that runs (a desktop shortcut)
+//!     subtle --meeting       start or stop a meeting in the Subtle that runs
+//!     subtle --quit          the Subtle that runs saves a running meeting and quits (installers)
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
-
-use serde_json::{json, Value};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::Color;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
-use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+mod asr;
+mod audio;
+mod catalog;
+mod cleanup;
+mod cloud;
+mod controller;
+mod diarize;
+mod dictation;
+mod difflib;
+mod files;
+mod harness;
+mod hotkeys;
+mod languages;
+mod llm;
+#[macro_use]
+mod log;
+mod mcp;
+mod net;
+mod notes;
+mod overlay;
+mod paths;
+mod pipeline;
+mod record;
+mod replies;
+mod resample;
+mod rules;
+mod segmenter;
+mod server;
+mod settings;
+mod shell;
+mod store;
+mod system;
+mod translate;
+mod update;
+mod writing;
 
 #[cfg(target_os = "macos")]
 mod capture;
+#[cfg(not(windows))]
+mod keys_other;
+#[cfg(windows)]
+mod keys_windows;
+#[cfg(not(windows))]
 mod pill;
-mod update;
+#[cfg(windows)]
+mod pill_windows;
+#[cfg(target_os = "linux")]
+mod pulse;
 
-/// Saving a meeting at Quit takes seconds: wait this long for the core.
-const QUIT_WAIT: Duration = Duration::from_secs(120);
-/// The core's last lines on stderr, kept to say why it did not start.
-const ERROR_LINES: usize = 30;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
-struct Shell {
-    stdin: Mutex<Option<ChildStdin>>,
-    child: Mutex<Option<Child>>,
-    /// One stop at a time: Quit and the updater may both stop the core, and
-    /// neither goes on before it has exited.
-    stopping: Mutex<()>,
-    /// What the core wrote to stderr before its log took over (a traceback when
-    /// it could not start).
-    errors: Mutex<VecDeque<String>>,
-    settings: Mutex<Value>,
-    log: Mutex<String>,
-    recording: AtomicBool,
-    meeting: Mutex<Option<MenuItem<Wry>>>,
-    /// The core is stopping, or stopped, on purpose: its going away is no failure.
-    quitting: AtomicBool,
-    /// The user asked to quit: an update must not start the app again.
-    quit_asked: AtomicBool,
-    /// The answer to {"call": "idle", "id"} goes here, for that id only (update.rs).
-    idle: Mutex<Option<(u64, tokio::sync::oneshot::Sender<bool>)>>,
-    asks: AtomicU64,
-    /// Check for an update now, not at the next hour (Settings, "Check now").
-    check_now: tokio::sync::Notify,
+struct Args {
+    file: Option<String>,
+    fast: bool,
+    lang: Option<String>,
+    to: Option<String>,
+    backend: Option<String>,
+    final_model: Option<String>,
+    vocab: String,
+    devices: bool,
+    browser: bool,
+    port: u16,
+    hidden: bool,
+    quit: bool,
+    probe: Option<f64>,
+    help: bool,
+}
+
+fn parse(args: &[String]) -> Result<Args, String> {
+    let mut out = Args { to: Some("ru".into()), ..Default::default() };
+    let mut i = 0;
+    let value = |i: &mut usize, name: &str| -> Result<String, String> {
+        *i += 1;
+        args.get(*i).cloned().ok_or_else(|| format!("{name} needs a value"))
+    };
+    while i < args.len() {
+        match args[i].as_str() {
+            "--file" => out.file = Some(value(&mut i, "--file")?),
+            "--fast" => out.fast = true,
+            "--lang" => out.lang = Some(value(&mut i, "--lang")?),
+            "--to" => out.to = Some(value(&mut i, "--to")?),
+            "--backend" => out.backend = Some(value(&mut i, "--backend")?),
+            "--final" => out.final_model = Some(value(&mut i, "--final")?),
+            "--vocab" => out.vocab = value(&mut i, "--vocab")?,
+            "--devices" => out.devices = true,
+            "--browser" => out.browser = true,
+            "--port" => out.port = value(&mut i, "--port")?.parse().map_err(|_| "--port takes a number")?,
+            "--hidden" => out.hidden = true,
+            "--quit" => out.quit = true,
+            "--probe" => out.probe = Some(value(&mut i, "--probe")?.parse().map_err(|_| "--probe takes seconds")?),
+            "--dictate" | "--meeting" | "--core" => {} // for the Subtle that runs (single instance), or obsolete
+            "-h" | "--help" => out.help = true,
+            other => return Err(format!("unknown argument: {other} (subtle --help lists them)")),
+        }
+        i += 1;
+    }
+    Ok(out)
 }
 
 fn main() {
-    let context = tauri::generate_context!();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        // The AppImage's MCP server: its core has no path of its own that lasts.
-        #[cfg(unix)]
-        Some("mcp") => {
-            use std::os::unix::process::CommandExt;
-            let dir = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default());
-            let error = match dir {
-                Ok(dir) => core_in(&dir).arg("mcp").exec().to_string(),
-                Err(e) => e.to_string(),
-            };
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        _ => {}
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("mcp") {
+        log::catch_panics();
+        std::process::exit(mcp::main());
     }
-    // "Subtle", the name run.cmd's Run entry had: enabling replaces that one.
-    let autostart = tauri_plugin_autostart::Builder::new().app_name("Subtle").args(["--hidden"]);
-    #[cfg(target_os = "macos")]
-    let autostart = autostart.macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent);
-    let app = tauri::Builder::default()
-        // First: a second launch only shows this one's window, or is a shortcut of the
-        // user's desktop (Wayland, where Subtle cannot have hotkeys of its own).
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| match args.get(1).map(String::as_str) {
-            Some("--dictate") => send(app, json!({"call": "toggle_dictation"})),
-            Some("--meeting") => send(app, json!({"call": "toggle_meeting"})),
-            _ => show(app),
-        }))
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(autostart.build())
-        .plugin(tauri_plugin_updater::Builder::new().pubkey(update::PUBKEY.trim()).build())
-        .manage(Shell::default())
-        .setup(|app| {
-            let handle = app.handle().clone();
-            match start_core(&handle) {
-                Ok((stdout, errors)) => {
-                    let hidden = std::env::args().any(|a| a == "--hidden");
-                    std::thread::spawn(move || read_core(handle, stdout, errors, hidden));
-                }
-                Err(e) => {
-                    std::thread::spawn(move || did_not_start(&handle, &format!("Subtle's core could not be started: {e}")));
-                }
-            }
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let app = window.app_handle();
-                if app.tray_by_id("subtle").is_some() {
-                    let _ = window.hide(); // it keeps running in the tray
-                } else {
-                    quit(app);
-                }
-            }
-        })
-        .build(context)
-        .expect("Subtle could not start");
-    app.run(|_app, event| {
-        #[cfg(target_os = "macos")]
-        if let RunEvent::Reopen { .. } = event {
-            return show(_app); // a click on its icon in the Dock
-        }
-        // The window is hidden, never closed, so this is a quit the shell did not
-        // ask for (the OS signing out): only `app.exit` ends the shell.
-        if let RunEvent::ExitRequested { code: None, api, .. } = event {
-            api.prevent_exit();
-        }
-    });
-}
-
-/// The packaged core.
-fn core_in(resources: &Path) -> Command {
-    let name = if cfg!(windows) { "subtle-core.exe" } else { "subtle-core" };
-    let mut command = Command::new(resources.join("core").join(name));
-    // An AppImage's libraries are for the window: the core would give them to the graphics
-    // driver, which needs the system's.
-    let appdir = if cfg!(target_os = "linux") { std::env::var_os("APPDIR") } else { None };
-    if let (Some(appdir), Ok(paths)) = (appdir, std::env::var("LD_LIBRARY_PATH")) {
-        let rest: Vec<&str> = paths.split(':').filter(|p| !p.is_empty() && !Path::new(p).starts_with(&appdir)).collect();
-        command.env("LD_LIBRARY_PATH", rest.join(":"));
-    }
-    command
-}
-
-/// The core's command: the packaged one next to the shell, or `SUBTLE_CORE`
-/// (development: "python -P -m subtle").
-fn start_core(app: &AppHandle) -> Result<(ChildStdout, JoinHandle<()>), String> {
-    // Not in a Mac's finished app: what it starts has the permissions it was given (the mic).
-    let other = if cfg!(all(target_os = "macos", not(debug_assertions))) { None } else { std::env::var("SUBTLE_CORE").ok() };
-    let mut command = match other {
-        Some(line) => {
-            let mut parts = line.split_whitespace();
-            let mut c = Command::new(parts.next().ok_or("SUBTLE_CORE is empty")?);
-            c.args(parts);
-            c
-        }
-        None => {
-            let dir = app.path().resource_dir().map_err(|e| e.to_string())?;
-            core_in(&dir)
+    let args = match parse(&raw) {
+        Ok(args) => args,
+        Err(e) => {
+            system::attach_console();
+            eprintln!("{e}");
+            std::process::exit(2);
         }
     };
-    // What a desktop's shortcut runs. An AppImage's own path, not that of its contents, which
-    // are there only while it runs.
-    #[cfg(target_os = "linux")]
-    if let Some(shell) = std::env::var_os("APPIMAGE").or_else(|| std::env::current_exe().ok().map(Into::into)) {
-        command.env("SUBTLE_SHELL", shell);
+    let console = args.help || args.devices || args.probe.is_some() || args.file.is_some() || args.browser;
+    if console {
+        system::attach_console();
     }
-    command.arg("--core").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: it is a console program
-    }
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let stdout = child.stdout.take().ok_or("no pipe from the core")?;
-    let stderr = child.stderr.take().ok_or("no pipe from the core")?;
-    let handle = app.clone();
-    let errors = std::thread::spawn(move || keep_errors(&handle, stderr));
-    let shell = app.state::<Shell>();
-    *shell.stdin.lock().unwrap() = child.stdin.take();
-    *shell.child.lock().unwrap() = Some(child);
-    Ok((stdout, errors))
-}
-
-fn keep_errors(app: &AppHandle, stderr: ChildStderr) {
-    let shell = app.state::<Shell>();
-    let mut reader = BufReader::new(stderr);
-    let mut line = Vec::new();
-    while matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0) {
-        let mut errors = shell.errors.lock().unwrap();
-        if errors.len() == ERROR_LINES {
-            errors.pop_front();
+    // before anything writes to the data folder (the log does)
+    if let Err(e) = paths::migrate_data() {
+        if console {
+            eprintln!("{e}");
+        } else {
+            system::alert(&e);
         }
-        errors.push_back(String::from_utf8_lossy(&line).trim_end().to_string());
-        line.clear();
+        std::process::exit(1);
+    }
+    log::catch_panics();
+    log::route_native();
+    let code = if args.help {
+        let usage: Vec<&str> = include_str!("main.rs")
+            .lines()
+            .take_while(|l| l.starts_with("//!"))
+            .map(|l| l.trim_start_matches("//!").strip_prefix(' ').unwrap_or(""))
+            .collect();
+        println!("{}", usage.join("\n"));
+        0
+    } else if args.devices {
+        list_devices()
+    } else if let Some(seconds) = args.probe {
+        probe(seconds)
+    } else if args.file.is_some() {
+        run_file(&args)
+    } else if args.browser {
+        browser(&args)
+    } else {
+        log::to_file();
+        shell::run(args.hidden, args.quit)
+    };
+    std::process::exit(code);
+}
+
+fn list_devices() -> i32 {
+    match audio::list_devices() {
+        Ok((found, speakers, mic)) => {
+            for d in found {
+                let mark = if Some(&d.index) == speakers.as_ref() || Some(&d.index) == mic.as_ref() { "*" } else { " " };
+                println!("{mark} {}  ({} ch, {} Hz)", d.label(), d.channels, d.rate);
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
     }
 }
 
-/// The core's messages, until it exits.
-fn read_core(app: AppHandle, stdout: ChildStdout, errors: JoinHandle<()>, hidden: bool) {
-    let shell = app.state::<Shell>();
-    let mut ready = false;
-    let mut reader = BufReader::new(stdout);
-    let mut bytes = Vec::new();
-    // Lossy: a stray byte that is not UTF-8 is no reason to take a healthy core for dead.
-    while matches!(reader.read_until(b'\n', &mut bytes), Ok(n) if n > 0) {
-        let message = serde_json::from_str::<Value>(String::from_utf8_lossy(&bytes).trim());
-        bytes.clear();
-        let Ok(message) = message else { continue };
-        match message["type"].as_str() {
-            Some("ready") => {
-                ready = true;
-                on_ready(&app, &message, hidden);
+/// Capture from the default speakers and the mic, as a session would; keep nothing.
+fn probe(seconds: f64) -> i32 {
+    use audio::Source;
+    let (found, speakers, mic) = match audio::list_devices() {
+        Ok(listed) => listed,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let speakers = found.iter().find(|d| Some(&d.index) == speakers.as_ref()).cloned();
+    let mic = found.iter().find(|d| Some(&d.index) == mic.as_ref()).cloned();
+    let Some(speakers) = speakers else {
+        println!("No default speakers found; see --devices");
+        return 1;
+    };
+    let mut captures = Vec::new();
+    let mut heard = Vec::new();
+    for (name, device) in [("meeting", Some(speakers)), ("mic", mic)] {
+        let Some(device) = device else { continue };
+        let pcm: Arc<std::sync::Mutex<Vec<f32>>> = Arc::default();
+        let sink = pcm.clone();
+        match audio::DeviceCapture::new(&device, Arc::new(move |chunk: &[f32]| sink.lock().unwrap().extend_from_slice(chunk))) {
+            Ok(capture) => {
+                if let Err(e) = capture.start() {
+                    eprintln!("{}: {e}", device.label());
+                    continue;
+                }
+                captures.push(capture);
+                heard.push((name, device.label(), pcm));
             }
-            Some("status") => on_status(&app, &message),
-            Some("settings") => on_settings(&app, &message),
-            Some("idle") => {
-                let mut asked = shell.idle.lock().unwrap();
-                if asked.as_ref().is_some_and(|(id, _)| message["id"].as_u64() == Some(*id)) {
-                    if let Some((_, answer)) = asked.take() {
-                        let _ = answer.send(message["idle"].as_bool().unwrap_or(false));
-                    }
+            Err(e) => eprintln!("{}: {e}", device.label()),
+        }
+    }
+    std::thread::sleep(Duration::from_secs_f64(seconds));
+    for capture in &captures {
+        capture.stop();
+    }
+    for (name, label, pcm) in heard {
+        let pcm = pcm.lock().unwrap();
+        println!("{name:7} {:5.1}s  RMS {:.4}  {label}", pcm.len() as f64 / asr::SAMPLE_RATE as f64, audio::rms(&pcm));
+        if name == "meeting" && pcm.is_empty() {
+            println!("No meeting audio: there is none while nothing is playing.");
+        }
+    }
+    0
+}
+
+/// A recording through the meeting's pipeline, printed as it goes.
+fn run_file(args: &Args) -> i32 {
+    use audio::Source;
+    let path = std::path::PathBuf::from(args.file.as_deref().unwrap_or_default());
+    let mut target = args.to.clone().filter(|t| t != "off");
+    if target.is_some() {
+        if let Err(e) = llm::start(&|_, _, _| {}) {
+            println!("translation off: {e}");
+            target = None;
+        }
+    }
+    let pcm = match files::decode(&path, &|_| {}) {
+        Ok(pcm) => pcm,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return 1;
+        }
+    };
+    let start = Instant::now();
+    let final_model = args.final_model.clone().unwrap_or_else(|| catalog::DEFAULT_FINAL.into());
+    let models = Arc::new(asr::Models::new(&final_model, args.backend.as_deref().unwrap_or("auto"), Box::new(|| {})));
+    if let Err(e) = models.get(asr::Role::Final) {
+        eprintln!("{e}");
+        return 1;
+    }
+    println!("models on {}, final pass: {final_model}, loaded in {:.1}s", models.backend().unwrap_or_default(), start.elapsed().as_secs_f64());
+    let start = Instant::now();
+    type Said = Vec<(i64, Option<serde_json::Value>, String)>;
+    let said: Arc<std::sync::Mutex<Said>> = Arc::default();
+    let pending: Arc<std::sync::Mutex<std::collections::HashMap<i64, Instant>>> = Arc::default();
+    let (s, p, translating) = (said.clone(), pending.clone(), target.is_some());
+    let on_event = Arc::new(move |event: pipeline::Event| {
+        let stamp = format!("{:6.2}s", start.elapsed().as_secs_f64());
+        match event {
+            pipeline::Event::Sentence { id, text, lang } => {
+                println!("{stamp}  [{}] {text}", lang.as_deref().unwrap_or("?"));
+                s.lock().unwrap().push((id, None, text));
+                if translating {
+                    p.lock().unwrap().insert(id, Instant::now());
                 }
             }
-            #[cfg(target_os = "macos")]
-            Some("sound") => {
-                if let Some(core) = shell.child.lock().unwrap().as_ref() {
-                    capture::answer(core.id(), message);
+            pipeline::Event::Translation { id, text, error } => {
+                let took = p.lock().unwrap().remove(&id).map_or(0.0, |t| t.elapsed().as_secs_f64());
+                println!("{stamp}   -> {}  (+{took:.2}s)", text.or(error).unwrap_or_else(|| "(same language)".into()));
+            }
+            pipeline::Event::Speaker { id, who } => {
+                if let Some(line) = s.lock().unwrap().iter_mut().find(|l| l.0 == id) {
+                    line.1 = Some(who.clone());
                 }
+                println!("{stamp}   #{id} was said by speaker {who}");
             }
-            Some("pill") => pill::show(&app, message),
-            Some("show") => show(&app), // another launch (run.cmd) asked for the window
-            Some("check_updates") => shell.check_now.notify_one(),
-            Some("error") => {
-                let why = format!("Subtle could not start: {}", message["message"].as_str().unwrap_or(""));
-                // In use (another Subtle, files held open): the user can act; an update would not help.
-                return if message["kind"] == "in_use" { fail(&app, &why) } else { did_not_start(&app, &why) };
-            }
+            pipeline::Event::Error(message) => println!("{stamp}  ERROR {message}"),
             _ => {}
         }
+    });
+    let capture: Arc<std::sync::Mutex<Option<Arc<audio::FileCapture>>>> = Arc::default();
+    let kept = capture.clone();
+    let fast = args.fast;
+    struct Shared(Arc<audio::FileCapture>);
+    impl audio::Source for Shared {
+        fn start(&self) -> Result<(), String> {
+            self.0.start()
+        }
+        fn stop(&self) {
+            self.0.stop()
+        }
     }
-    if shell.quitting.load(Ordering::SeqCst) {
-        return;
+    let make: pipeline::MakeSource = Box::new(move |feed| {
+        let file = Arc::new(audio::FileCapture::new(pcm, feed, fast));
+        *kept.lock().unwrap() = Some(file.clone());
+        Ok(Box::new(Shared(file)))
+    });
+    let vocabulary: Vec<String> = args.vocab.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
+    let session = pipeline::LiveSession::new(models, make, args.lang.clone(), target, on_event, None, vocabulary, Box::new(Vec::new), Arc::new(|| {}), Vec::new())
+        .and_then(|session| session.start().map(|_| session));
+    let session = match session {
+        Ok(session) => session,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let file = capture.lock().unwrap().clone();
+    if let Some(file) = file {
+        file.wait_done();
     }
-    if ready {
-        let log = shell.log.lock().unwrap().clone();
-        return fail(&app, &format!("Subtle stopped unexpectedly.\n\nDetails: {log}"));
-    }
-    let deadline = Instant::now() + Duration::from_secs(2); // the rest of its stderr
-    while !errors.is_finished() && Instant::now() < deadline {
+    session.stop();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !pending.lock().unwrap().is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let errors = shell.errors.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
-    did_not_start(&app, &format!("Subtle's core did not start.\n\n{errors}"));
-}
-
-/// The core did not start: say why, and when there is a newer version (this one
-/// may be broken, that one may mend it), offer to install it. Then end.
-fn did_not_start(app: &AppHandle, why: &str) {
-    app.state::<Shell>().quitting.store(true, Ordering::SeqCst);
-    let Some(update) = tauri::async_runtime::block_on(update::newer(app)) else {
-        return fail(app, why);
-    };
-    let offer = format!("{why}\n\nSubtle {} is out and may fix this. Install it now?", update.version);
-    let install = app
-        .dialog()
-        .message(offer)
-        .title("Subtle")
-        .kind(MessageDialogKind::Error)
-        .buttons(MessageDialogButtons::OkCancelCustom("Install".into(), "Quit".into()))
-        .blocking_show();
-    if !install {
-        return end(app);
+    println!("done in {:.1}s\n", start.elapsed().as_secs_f64());
+    for (_, speaker, text) in said.lock().unwrap().iter() {
+        let who = speaker.as_ref().map_or("?".to_string(), |s| s.as_str().map_or(s.to_string(), str::to_string));
+        println!("Speaker {who}: {text}");
     }
-    let error = tauri::async_runtime::block_on(update::install_now(app, update));
-    fail(app, &format!("{why}\n\nThe update could not be installed: {error}"));
+    let _ = Shared::stop; // keeps the trait in use on every system
+    0
 }
 
-fn on_ready(app: &AppHandle, message: &Value, hidden: bool) {
-    let shell = app.state::<Shell>();
-    *shell.settings.lock().unwrap() = message["settings"].clone();
-    *shell.log.lock().unwrap() = message["log"].as_str().unwrap_or("").to_string();
-    let Some(url) = message["url"].as_str().and_then(|u| u.parse().ok()) else {
-        return fail(app, "Subtle's core gave no address for its window.");
-    };
-    shell.recording.store(message["status"]["recording"].as_bool().unwrap_or(false), Ordering::SeqCst);
-    // Never hidden without a tray: there would be no way back to it.
-    let visible = !(setting(app, "tray", true) && (hidden || setting(app, "start_hidden", false)));
-    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title("Subtle")
-        .inner_size(1200.0, 780.0)
-        .min_inner_size(720.0, 480.0)
-        .background_color(Color(0x18, 0x1a, 0x1e, 0xff)) // --bg
-        .always_on_top(setting(app, "on_top", false))
-        .visible(visible)
-        .build();
-    if let Err(e) = built {
-        return fail(app, &format!("Subtle's window could not open: {e}"));
-    }
-    sync_tray(app);
-    sync_autostart(app);
-    update::start(app);
-}
-
-/// The tray icon as the settings say: built, or removed, when they change.
-fn sync_tray(app: &AppHandle) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let wanted = setting(&handle, "tray", true);
-        let there = handle.tray_by_id("subtle").is_some();
-        if wanted && !there {
-            if let Err(e) = build_tray(&handle) {
-                eprintln!("tray: {e}");
-                show(&handle); // it may have started hidden: no way back to it otherwise
-            }
-        } else if !wanted && there {
-            handle.remove_tray_by_id("subtle");
-            *handle.state::<Shell>().meeting.lock().unwrap() = None;
+/// The UI in a browser: the address is printed; Ctrl+C quits (saving a running meeting).
+fn browser(args: &Args) -> i32 {
+    let controller = controller::Controller::new(args.backend.as_deref().unwrap_or("auto"));
+    let server = match server::Server::start(controller.clone(), args.port) {
+        Ok(server) => server,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
         }
-    });
-}
-
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let recording = app.state::<Shell>().recording.load(Ordering::SeqCst);
-    let open = MenuItem::with_id(app, "open", "Open Subtle", true, None::<&str>)?;
-    let meeting = MenuItem::with_id(app, "meeting", meeting_label(recording), true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &meeting, &PredefinedMenuItem::separator(app)?, &quit_item])?;
-    *app.state::<Shell>().meeting.lock().unwrap() = Some(meeting);
-    let mut tray = TrayIconBuilder::with_id("subtle")
-        .tooltip("Subtle")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => show(app),
-            "meeting" => send(app, json!({"call": "toggle_meeting"})),
-            "quit" => quit(app),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                show(tray.app_handle());
-            }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
-    Ok(())
-}
-
-fn meeting_label(recording: bool) -> &'static str {
-    if recording {
-        "Stop meeting"
-    } else {
-        "Start meeting"
-    }
-}
-
-fn on_status(app: &AppHandle, status: &Value) {
-    let shell = app.state::<Shell>();
-    let recording = status["recording"].as_bool().unwrap_or(false);
-    shell.recording.store(recording, Ordering::SeqCst);
-    // Not under the lock: set_text waits for the main thread, which may be waiting
-    // for this lock (sync_tray).
-    let item = shell.meeting.lock().unwrap().clone();
-    if let Some(item) = item {
-        let _ = item.set_text(meeting_label(recording));
-    }
-}
-
-fn on_settings(app: &AppHandle, settings: &Value) {
-    *app.state::<Shell>().settings.lock().unwrap() = settings.clone();
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_always_on_top(setting(app, "on_top", false));
-    }
-    sync_tray(app);
-    sync_autostart(app);
-}
-
-/// Start with the computer as the settings say (the core leaves it to the shell).
-/// Enabling always writes the entry: on Windows `is_enabled` only sees that one
-/// named "Subtle" exists, and run.cmd's (the app before the installer) has that name.
-fn sync_autostart(app: &AppHandle) {
-    let autostart = app.autolaunch();
-    let done = if setting(app, "autostart", false) {
-        autostart.enable()
-    } else if autostart.is_enabled().unwrap_or(true) {
-        autostart.disable()
-    } else {
-        Ok(())
     };
-    if let Err(e) = done {
-        eprintln!("autostart: {e}");
+    controller.boot();
+    println!("{}", server.url);
+    if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        let _ = runtime.block_on(tokio::signal::ctrl_c());
     }
-}
-
-fn setting(app: &AppHandle, key: &str, default: bool) -> bool {
-    app.state::<Shell>().settings.lock().unwrap()[key].as_bool().unwrap_or(default)
-}
-
-fn show(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
-}
-
-fn send(app: &AppHandle, command: Value) {
-    if let Some(stdin) = app.state::<Shell>().stdin.lock().unwrap().as_mut() {
-        let _ = writeln!(stdin, "{command}").and_then(|_| stdin.flush());
-    }
-}
-
-/// Quit: the core saves a running meeting first, then the shell ends.
-fn quit(app: &AppHandle) {
-    if app.state::<Shell>().quit_asked.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
-    let app = app.clone();
-    std::thread::spawn(move || {
-        stop_core(&app);
-        app.exit(0);
-    });
-}
-
-/// Ask the core to quit and wait until it has (blocking): it saves a running
-/// meeting first. Its going away is then no failure.
-fn stop_core(app: &AppHandle) {
-    let shell = app.state::<Shell>();
-    let _one = shell.stopping.lock().unwrap();
-    shell.quitting.store(true, Ordering::SeqCst);
-    send(app, json!({"call": "quit"}));
-    let child = shell.child.lock().unwrap().take();
-    if let Some(mut child) = child {
-        let deadline = Instant::now() + QUIT_WAIT;
-        while !matches!(child.try_wait(), Ok(Some(_))) {
-            if Instant::now() > deadline {
-                let _ = child.kill();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-}
-
-/// Say what went wrong, then end (from a thread other than the main one: the
-/// dialog blocks until it is closed).
-fn fail(app: &AppHandle, message: &str) {
-    app.state::<Shell>().quitting.store(true, Ordering::SeqCst);
-    app.dialog().message(message).title("Subtle").kind(MessageDialogKind::Error).blocking_show();
-    end(app);
-}
-
-fn end(app: &AppHandle) {
-    let shell = app.state::<Shell>();
-    shell.quitting.store(true, Ordering::SeqCst);
-    let child = shell.child.lock().unwrap().take();
-    if let Some(mut child) = child {
-        let _ = child.kill();
-    }
-    app.exit(1);
+    controller.shutdown();
+    0
 }

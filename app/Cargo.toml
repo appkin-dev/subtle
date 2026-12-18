@@ -1,26 +1,101 @@
 [package]
-name = "subtle-app"
-description = "Subtle's desktop app: the window, the tray and the installer around its core"
+name = "subtle"
+description = "Subtle: live captions, translation, dictation and meeting notes, on your computer"
 version = "0.5.0"
 edition = "2021"
 publish = false
 license = "GPL-3.0-or-later"
+default-run = "subtle"
+
+[[bin]]
+name = "subtle"
+path = "src/main.rs"
+
+[features]
+default = ["custom-protocol"]
+# Tauri serves the files of ui/ (the pill's page) from inside the program, not from a
+# development server: what a release needs, and `cargo tauri build` turns on too.
+custom-protocol = ["tauri/custom-protocol"]
+# Speech recognition on the graphics card through Vulkan, when cargo builds transcribe.cpp
+# itself (no TRANSCRIBE_DIR). It takes the Vulkan SDK (VULKAN_SDK set, glslc on the PATH);
+# without it, it runs on the CPU. packaging/build-transcribe.ps1 -Vulkan does the same.
+vulkan = ["transcribe-cpp/vulkan"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# The window, the tray, one running copy, start with the computer, updates.
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
-tokio = { version = "1", features = ["time", "sync", "macros"] }
-serde_json = "1"
+# The UI's server on 127.0.0.1 (the page, its event stream and its API).
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "net", "io-util", "signal"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# Downloads, APIs and the local language model's server.
+reqwest = { version = "0.13", features = ["blocking"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+log = "0.4"
+# Speech recognition, voice activity and speakers (transcribe.cpp, ggml), linked in.
+transcribe-cpp = { version = "0.6.0", default-features = false }
+# Sound: microphones, and on Windows what the speakers play (WASAPI loopback).
+cpal = "0.18"
+# Every session and dictation, searchable (SQLite with FTS5, compiled in).
+rusqlite = { version = "0.37", features = ["bundled"] }
+fancy-regex = "0.16"
+regex = "1"
+sha2 = "0.10"
+hex = "0.4"
+chrono = "0.4"
+rand = "0.9"
+# Reading the audio of files (no FFmpeg needed for the common formats).
+symphonia = { version = "0.5", features = ["all"] }
+# llama.cpp's server arrives as a .zip (Windows) or a .tar.gz.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"
+unicode-width = "0.2"
+percent-encoding = "2"
+url = "2"
 
-# What the Mac plays and its microphones (src/capture.rs).
+[target.'cfg(windows)'.dependencies]
+# The dictation pill, drawn by Subtle itself (it never takes the focus).
+tiny-skia = "0.11"
+ab_glyph = "0.2"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(not(windows))'.dependencies]
+# Hotkeys and typing where Windows' own hook is not there.
+tauri-plugin-global-shortcut = "2"
+arboard = "3"
+enigo = "0.5"
+
+# What the Mac plays and its microphones (src/capture.rs), and its GPU.
 [target.'cfg(target_os = "macos")'.dependencies]
-cpal = "0.18.2"
+transcribe-cpp = { version = "0.6.0", features = ["metal"] }
 objc2 = "0.6"
 objc2-core-audio = "0.3"
 objc2-core-foundation = "0.3"
@@ -30,3 +105,10 @@ objc2-foundation = "0.3"
 codegen-units = 1
 lto = true
 strip = true
+panic = "unwind"
+
+# The speech models run in transcribe.cpp: optimized even in a debug build, or they
+# would be too slow to try anything with.
+[profile.dev.package.transcribe-cpp-sys]
+opt-level = 3
+debug = false

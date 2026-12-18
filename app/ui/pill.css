@@ -1,4 +1,4 @@
-/* As subtle/overlay.py draws it on Windows. */
+/* As pill_windows.rs draws it on Windows. */
 html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; cursor: default; user-select: none; }
 body { display: grid; place-items: center; font: 14px/1 system-ui, sans-serif; color: rgb(232 235 239); }
 #pill { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 16px; border-radius: 20px; box-sizing: border-box;

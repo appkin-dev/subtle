@@ -71,7 +71,7 @@ never leaves your PC.
 ## Get it
 
 1. **[Download](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe)**
-   the installer, about 50 MB. You need Windows 10 or 11 (64-bit). A graphics
+   the installer, about 8 MB (or [the program alone](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.exe), about 28 MB, to run without installing). You need Windows 10 or 11 (64-bit). A graphics
    card with Vulkan is recommended; without one, everything runs on the
    processor, more slowly.
 2. **Run it.** The installer isn't code-signed yet, so SmartScreen may stop
@@ -113,6 +113,5 @@ It is built on:
   engine of [Handy](https://github.com/cjpais/Handy);
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) and Gemma 4.
 
-The installer's `legal\` folder holds the licences of everything it ships,
-and the source of its LGPL parts. The models download on the first start and
+The installer's `legal\` folder holds the licences of everything it ships. The models download on the first start and
 keep their own licences ([`docs/site-licenses/`](docs/site-licenses/)).

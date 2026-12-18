@@ -55,6 +55,7 @@ download() {  # download FILE TEXT: a line about it, if this version has it
 mac="macOS 14.6 or later: drag it onto Applications. If macOS does not let it open, allow it in System Settings › Privacy & Security."
 downloads="$(
   download Subtle-x64-setup.exe "for Windows 10 or 11, 64-bit. The installer is not code-signed yet: if SmartScreen stops it, click More info, then Run anyway."
+  download Subtle-x64.exe "the same for Windows as one program to run from anywhere, without installing: it does not update itself."
   download Subtle-arm64.dmg "for a Mac with Apple silicon, $mac"
   download Subtle-x64.dmg "for an Intel Mac, $mac"
   download Subtle-amd64.AppImage "for Linux, 64-bit (Ubuntu 22.04, or as new): make it executable and run it."

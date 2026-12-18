@@ -3,25 +3,10 @@
 # 7 days (30 for a major one); an action's or an image's after 7 days whatever
 # it is, since Dependabot has no SemVer cooldown for those. Security updates
 # come at once.
-# .github/workflows/dependabot.yml checks the Python and Rust ones and the
-# actions on Linux; the owner merges. PyAudioWPatch comes on its own: it is
-# Windows only, so no Linux run installs it.
+# .github/workflows/dependabot.yml checks the Rust ones and the actions on
+# Linux; the owner merges.
 version: 2
 updates:
-  - package-ecosystem: pip
-    directory: /
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-      semver-major-days: 30
-      semver-minor-days: 7
-      semver-patch-days: 7
-    groups:
-      pip-minor-patch:
-        update-types: [minor, patch]
-        exclude-patterns: [PyAudioWPatch]
-
   - package-ecosystem: cargo
     directory: /app
     schedule:

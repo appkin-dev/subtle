@@ -1,0 +1,8 @@
+# Subtle on Windows is one program: the C and C++ runtimes linked in (the speech engine's
+# C++ too: packaging/build-transcribe.ps1 builds it with /MT), so it needs no Visual C++
+# Redistributable on the computer it runs on.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
