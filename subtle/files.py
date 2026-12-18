@@ -113,7 +113,7 @@ def level(pcm: np.ndarray, speech: list[tuple[int, int]]) -> np.ndarray:
 
 
 def transcribe_file(path: str, models, language, target, vocabulary, folder: Path, emit, replacements=(),
-                    preferred=()) -> None:
+                    preferred=(), translator_ready=lambda: None) -> None:
     """Run the whole file; `emit(kind, **data)` reports progress, lines, translations, speakers."""
     emit("file", stage="Reading the file", progress=0.0)
     pcm = decode(path, lambda share: emit("file", progress=0.1 * share))
@@ -149,7 +149,7 @@ def transcribe_file(path: str, models, language, target, vocabulary, folder: Pat
         if save("speaker", sentence_id, number):
             emit("speaker", id=sentence_id, speaker=number)
 
-    translator = Translator(target, on_translation, vocabulary) if target else None
+    translator = Translator(target, on_translation, vocabulary, ready=translator_ready) if target else None
     try:
         lines = _transcribe(pcm, spans, models, language, vocabulary, replacements, translator, recorder, emit, preferred)
         _diarize(pcm, lines, models, on_speaker, emit)

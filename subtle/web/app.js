@@ -71,6 +71,8 @@ const speechLanguages = () => {
   return [...first.map((c) => [c, S.languages.speech[c] || c]), ...byName(S.languages.speech).filter(([c]) => !first.includes(c))];
 };
 const STYLES = [["polish", "Polished"], ["exact", "Word for word"]];  // dictation_style
+const fileTargets = () => [["meeting", `Same as meetings (${langName(S.settings.target_language) || "off"})`],
+  ["", "Off (transcribe only)"], ...byName(S.languages.target)];
 
 /* A transcript kept in the DOM line by line: an update touches only what changed, so new
    words don't re-create (and re-animate) the whole list. Used by the meeting and file views.
@@ -234,7 +236,8 @@ const RENDER = {
     // The speech language may change: it applies from the next phrase.
     ["#meeting-device", "#mic-device", "#target-language"].forEach((s) => ($(s).disabled = !!st.recording));
     const final = S.models.find((m) => m.id === S.settings.final_model);
-    const bits = [];
+    const features = [S.settings.live_summary && "Summary", S.settings.reply_enabled && "Replies"].filter(Boolean);
+    const bits = [`<button id="reply-settings" title="Meeting settings">${features.join(" + ") || "Summary and replies off"}</button>`];
     if (final) bits.push(`<span>Final pass: ${esc(final.name)}</span>`);
     if (st.llm && S.settings.target_language) bits.push(`<span>Translator: ${esc(st.llm)}</span>`);
     if (S.folder) bits.push(`<span>Saved to ${esc(S.folder)}</span>`);
@@ -326,7 +329,7 @@ const RENDER = {
   fileOptions() {  // apart from files(): progress events must not rebuild (and close) an open dropdown
     const s = S.settings;
     options($("#file-language"), [["", "Auto-detect"], ...speechLanguages()], s.speech_language);
-    options($("#file-target"), [["", "Off (transcribe only)"], ...byName(S.languages.target)], s.target_language);
+    options($("#file-target"), fileTargets(), s.file_target);
   },
 
   files() {
@@ -336,13 +339,14 @@ const RENDER = {
     $("#file-stage").textContent = f.stage;
     $("#file-bar").style.width = Math.round((f.progress || 0) * 100) + "%";
     $("#pick-file").disabled = f.running;
+    $("#file-review").hidden = f.running || !f.lines.length;
     fileFeed.sync(f.lines);
   },
 
   settings() {
     const s = S.settings;
     const toggle = (key) => `<button class="toggle ${s[key] ? "on" : ""}" data-toggle="${key}"></button>`;
-    const select = (key, items) => `<select data-set="${key}">${items.map(([v, l]) => `<option value="${esc(v)}" ${String(s[key] ?? "") === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+    const select = (key, items, label = "") => `<select data-set="${key}"${label ? ` aria-label="${label}"` : ""}>${items.map(([v, l]) => `<option value="${esc(v)}" ${String(s[key] ?? "") === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
     const row = (title, about, control) => `<div class="row"><div class="what"><b>${title}</b><div>${about}</div></div>${control}</div>`;
     const terms = `<div class="terms">${(s.vocabulary || []).map((t, i) => `<span class="term">${esc(t)}<button data-unterm="${i}" title="Remove">×</button></span>`).join("")}
       <input type="text" id="term-input" placeholder="Add a term, Enter"></div>`;
@@ -363,9 +367,20 @@ const RENDER = {
         <div class="row"><div class="what"><b>Preferred languages</b>${info("The languages you speak and hear. Auto-detect picks only among them, and they come first in the lists. None: any language.")}</div>${preferred}</div>
       </div>
       <h2>Translation</h2><div class="group">
-        ${row("Meetings and files", "Language the transcript is translated into.", select("target_language", [["", "Off"], ...byName(S.languages.target)]))}
+        ${row("Meetings", "Show the translation under each line.", select("target_language", [["", "Off"], ...byName(S.languages.target)], "Meeting translation"))}
+        ${row("Files", "Choose a separate translation language for recordings.", select("file_target", fileTargets(), "File translation"))}
         ${row("Dictation", "Dictated text is typed in this language.", select("dictation_target", [["", "As spoken"], ...byName(S.languages.target)]))}
         ${row("Dictation style", "Polished: the language model fixes grammar and drops fillers and false starts as it translates. Word for word: only the fillers go.", select("dictation_style", STYLES))}
+      </div>
+      <h2 id="replies-title">Meeting summary and replies</h2><div class="group">
+        ${row("Live summary", "Keep a short recap in Meeting as the conversation changes, even when nobody asks a question.",
+          `<button class="toggle ${s.live_summary ? "on" : ""}" data-toggle="live_summary" role="switch" aria-label="Live summary" aria-checked="${s.live_summary}"></button>`)}
+        ${row("Suggest replies", "Get two answers or ways to continue after you speak. Review open questions in saved notes. Nothing is sent to participants.",
+          `<button class="toggle ${s.reply_enabled ? "on" : ""}" data-toggle="reply_enabled" role="switch" aria-label="Suggest replies" aria-checked="${s.reply_enabled}"></button>`)}
+        ${s.reply_enabled ? row("Reply in", "Choose the language you want to speak.", select("reply_language", byName(S.languages.target), "Reply in")) : ""}
+        ${s.live_summary || s.reply_enabled ? row("Summary and translations", "Match the transcript language or choose another. When translation is off, matching uses Russian.",
+            select("reply_translation", [["", "Match transcript"], ...byName(S.languages.target)], "Summary and translations")) : ""}
+        ${s.llm_provider === "none" ? '<div class="row">Choose a language model below to use these features.</div>' : s.llm_provider !== "local" ? '<div class="row dim">These features send recent text to your provider. Extra charges may apply.</div>' : ""}
       </div>
       <h2>Language model</h2><div class="group">${llmRows(row, select, translator)}</div>
       <h2>Final pass</h2><div class="group">
@@ -541,6 +556,7 @@ const ON = {
   session(e) {
     if (e.started) { S.folder = ""; S.error = ""; } else S.folder = e.folder;
     S.lastMeeting = e.started ? null : e.id;  // its notes card
+    S.lastRecap = e.started ? "" : e.recap;
     S.partials = {};
     mark("status", "feed", "meetingNotes");
   },
@@ -604,6 +620,8 @@ function connect() {
 
 async function load() {
   const st = await api("state");
+  S.reply = st.reply;
+  mark("replies");
   Object.assign(S, {
     settings: st.settings, status: st.status, devices: st.devices, models: st.models, languages: st.languages,
     lines: st.lines, partials: st.partials, sessions: st.sessions, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, claude: st.claude,
@@ -663,7 +681,8 @@ $("#dictation-target").addEventListener("change", (e) => set("dictation_target",
 $("#dictation-style").addEventListener("change", (e) => set("dictation_style", e.target.value));
 
 $("#file-language").addEventListener("change", (e) => set("speech_language", nullable(e.target.value)));
-$("#file-target").addEventListener("change", (e) => set("target_language", nullable(e.target.value)));
+$("#file-target").addEventListener("change", (e) => set("file_target", nullable(e.target.value)));
+$("#file-review").addEventListener("click", () => openSession(S.file.lines[0].session));
 // In the installed app the shell's file picker; with run.cmd pywebview's, through the core.
 const FILE_TYPES = ["mp4", "m4a", "mp3", "wav", "webm", "mkv", "mov", "ogg", "opus", "flac", "aac"];
 $("#pick-file").addEventListener("click", attempt(async () => {
@@ -883,7 +902,8 @@ function notesCard(id, saved) {
   const section = (title, items, who = false) => (items?.length ? `<div class="notes-sec"><h3>${title}</h3><ul>${items.map((n) =>
     `<li>${at(n.at)}<span>${who && n.who ? `<b class="${/^\d+$/.test(n.who) ? spk(Number(n.who)) : "s0"}">${esc(speakerName(n.who))}</b> ` : ""}${esc(n.text)}${n.due ? ` <span class="due">due ${esc(n.due)}</span>` : ""}</span></li>`).join("")}</ul></div>` : "");
   const made = notes ? [notes.model, notes.created && new Date(notes.created).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })].filter(Boolean).join(" · ") : "";
-  const button = `<button class="btn small ${notes ? "" : "primary"}" data-notes="${esc(id)}" ${notes ? "data-redo" : ""} ${state === "working" ? "disabled" : ""}>${notes ? "Redo notes" : "Make notes"}</button>`;
+  const action = S.settings.reply_enabled ? (notes ? "Redo review" : "Review recording") : (notes ? "Redo notes" : "Make notes");
+  const button = `<button class="btn small ${notes ? "" : "primary"}" data-notes="${esc(id)}" ${notes ? "data-redo" : ""} ${state === "working" ? "disabled" : ""}>${action}</button>`;
   return `<div class="notes-card">
     <div class="notes-head"><svg><use href="#i-notes"/></svg><b>Notes</b><span class="made">${esc(made)}</span>${button}</div>
     ${state === "working" ? `<div class="notes-working">Writing notes…</div>` : ""}
@@ -891,6 +911,7 @@ function notesCard(id, saved) {
     ${notes ? `${notes.summary ? `<p class="summary">${esc(notes.summary)}</p>` : ""}<div class="notes-grid">
       ${section("Decisions", notes.decisions)}${section("My promises", notes.mine)}${section("Their promises", notes.theirs, true)}${section("Open questions", notes.questions)}</div>`
       : state === "working" ? "" : `<p class="dim notes-none">No notes yet. The language model reads the transcript and writes a summary, decisions, who promised what, and open questions.</p>`}
+    ${notes?.replies ? replyCard(notes.replies, true) : ""}
   </div>`;
 }
 
@@ -913,6 +934,54 @@ ON.notes = (e) => {
   mark("sessionNotes", "meetingNotes");
 };
 
+/* Reply suggestions are drafts. Only the text of the chosen reply goes to the clipboard. */
+function replyCard(result, saved = false) {
+  const recap = !saved && result.summary ? `<div class="live-summary"><b>Meeting summary</b><p dir="auto">${esc(result.summary)}</p></div>` : "";
+  if (result.error) return `${recap}<div class="notes-error">${esc(result.error)}</div>`;
+  if (!result.requests.length) return saved ? '<p class="dim">No open requests for your input were found.</p>' : recap;
+  const close = saved ? "" : '<button class="icon-btn small" data-dismiss title="Dismiss suggestions" aria-label="Dismiss suggestions">×</button>';
+  const head = `<div class="page-head"><b>${result.follow_up ? "Ways to continue" : "Suggested replies"}</b>${close}</div>`;
+  const option = (o, i) => `<div class="reply-option">
+    <div><div class="reply-text" dir="auto">${esc(o.text)}</div>${o.translation ? `<div class="dim" dir="auto">${esc(o.translation)}</div>` : ""}</div>
+    <button class="icon-btn small" data-copy-reply aria-label="Copy reply ${i + 1}" title="Copy reply ${i + 1}"><svg><use href="#i-copy"/></svg></button>
+  </div>`;
+  return `${recap}<div class="reply-card">${head}
+    ${result.requests.map((r) => `
+      <div class="reply-question">
+        ${saved ? `<button class="at" data-at="${esc(r.at)}" title="Show in the transcript">${clock(r.at)}</button>` : ""}
+        <div>${saved && r.source !== r.translation ? `<div class="dim" dir="auto">${esc(r.source)}</div>` : ""}<b dir="auto">${esc(r.translation)}</b></div>
+      </div>
+      <div class="reply-pair">${r.options.map(option).join("")}</div>`).join("")}
+  </div>`;
+}
+
+ON.reply = (e) => { S.reply = e.result; mark("replies"); };
+RENDER.replies = () => {
+  const el = $("#live-reply"), feed = $("#feed");
+  const follow = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  el.hidden = !S.reply;
+  el.innerHTML = S.reply ? replyCard(S.reply) : "";
+  el.scrollTop = 0;
+  if (follow) feed.scrollTop = feed.scrollHeight;
+};
+for (const el of [$("#live-reply"), $("#session-notes")]) {
+  el.addEventListener("click", attempt(async (e) => {
+    if (e.target.closest("[data-dismiss]")) {
+      S.reply = S.reply?.summary ? { summary: S.reply.summary, requests: [] } : null;
+      mark("replies");
+    }
+    if (e.target.closest("[data-copy-reply]")) await copyText(e.target.closest(".reply-option").querySelector(".reply-text").textContent);
+  }));
+}
+$("#statusbar").addEventListener("click", (e) => {
+  if (!e.target.closest("#reply-settings")) return;
+  S.view = "settings"; mark("nav");
+  requestAnimationFrame(() => {
+    $("#replies-title").scrollIntoView({ block: "center" });
+    $('[data-toggle="live_summary"]').focus({ preventScroll: true });
+  });
+});
+
 /* The Meeting view, once Stop is pressed: the notes for the meeting that just ended. */
 RENDER.meetingNotes = () => {
   const el = $("#meeting-notes"), id = S.lastMeeting;
@@ -920,12 +989,14 @@ RENDER.meetingNotes = () => {
   if (!id) return;
   const { state, notes, error } = notesState(id, null);
   const count = (items, one, many) => (items?.length ? `${items.length} ${items.length === 1 ? one : many}` : "");
-  const body = state === "working" ? `<div class="notes-working">Writing notes…</div>`
-    : state === "error" ? `<div class="notes-error">Notes failed: ${esc(error || "unknown error")}</div>`
-    : notes ? `<div class="mn-summary">${esc(notes.summary || "")}</div><div class="mn-counts">${[
+  const recap = S.lastRecap ? `<div class="mn-summary" dir="auto">${esc(S.lastRecap)}</div>` : "";
+  const body = state === "working" ? `${recap}<div class="notes-working">Writing notes…</div>`
+    : state === "error" ? `${recap}<div class="notes-error">Notes failed: ${esc(error || "unknown error")}</div>`
+    : notes ? `<div class="mn-summary">${esc(notes.summary || S.lastRecap || "")}</div><div class="mn-counts">${[
       count(notes.decisions, "decision", "decisions"), count(notes.mine, "promise of mine", "promises of mine"),
-      count(notes.theirs, "of theirs", "of theirs"), count(notes.questions, "open question", "open questions")].filter(Boolean).join(" · ")}</div>`
-    : `<div class="dim">In History, with its transcript.</div>`;
+      count(notes.theirs, "of theirs", "of theirs"), count(notes.questions, "open question", "open questions"),
+      count(notes.replies?.requests, "reply needed", "replies needed")].filter(Boolean).join(" · ")}</div>`
+    : recap || `<div class="dim">In History, with its transcript.</div>`;
   const make = state === "none" || state === "error"
     ? `<button class="btn small primary" data-notes="${esc(id)}">${state === "error" ? "Try again" : "Make notes"}</button>` : "";
   el.innerHTML = `<svg class="mn-icon"><use href="#i-notes"/></svg>

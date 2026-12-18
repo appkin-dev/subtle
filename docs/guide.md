@@ -180,13 +180,49 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
 - **Text clean-up** as in Handy: "uh, um, hmm", their Russian counterparts and
   repeated words are dropped.
 
+## Translation and suggested replies
+
+Set **Translate to** on **Meeting** to Russian or another language. The original
+stays above its translation. **Files** follows this choice unless you pick a
+separate target there. Choose **Off** to keep just the transcript. A file can
+start translating even if the local model has been unloaded.
+
+Open **Settings → Meeting summary and replies** to choose **Live summary**
+and **Suggest replies** separately.
+The link at the bottom of **Meeting** opens the same settings. Choose the
+language to speak in **Reply in** and the one you read in **Summary and
+translations**. The defaults are English for drafts and the transcript's
+translation language for reading, falling back to Russian when translation is off.
+
+- **Live summary** updates a short recap from the previous summary and up to
+  ten recent finished lines. It works even without a question. Subtle waits
+  briefly for a pause and also checks during continuous speech. The previous
+  summary stays visible while the next update or final notes are being written.
+- **Suggest replies** offers two answers with translations when someone asks
+  for your input. When your microphone is the last speaker, **Ways to continue**
+  gives two possible next sentences in your own voice. Copy a draft or dismiss
+  both without losing the summary. Subtle never sends a reply on your behalf.
+- **After a call or file**, open **History** to see a summary and drafts for up
+  to three requests that are still open. Click a time to see the original line.
+  For an older recording or a new language, use **Review recording** or
+  **Redo review**. Check the context before using a draft. Speaker identification
+  can be uncertain, especially in imported audio without a separate mic track.
+- **Privacy and cost.** Suggestions are off by default. The recap defaults to
+  on with local Gemma or when suggestions are enabled. Both features share one
+  extra request per update. An API or CLI receives recent text and the previous
+  recap, or the summary and open questions for review, even if transcript
+  translation is off. Its usual charges or plan limits apply. Live drafts are
+  temporary. After-call suggestions stay with the notes in Subtle, separate
+  from the transcript, Markdown export and the notes shared over MCP.
+
 ## After a meeting
 
 - **Notes** are written by the same Gemma 4 a few seconds after **Stop**: the
   summary, decisions, "I promised", "promised to me" (who, and by when) and
   open questions. Every item has a time: a click opens that place in the
   recording. Your promises are taken only from your own sentences (the
-  microphone track). A recording under a minute gets them only when you ask.
+  microphone track). A recording under a minute gets them only when you ask
+  or have enabled reply suggestions.
   The notes are saved in `notes.md` beside the recording
   and can be redone with a button.
 - **History and search.** Search works in Russian and English, over the
@@ -285,7 +321,9 @@ neither downloaded nor loaded, and all of it works where Gemma does not
 | --- | --- |
 | Meeting hotkey | `Ctrl + Alt + M` (start/stop in the background) |
 | Dictation | `Ctrl + Shift + Space`, hold (or "Toggle" mode); Esc cancels |
-| Translation of meetings and files / of dictation | asked on the first start / English |
+| Translation of meetings / files / dictation | asked on the first start / same as meetings / English |
+| Reply suggestions / reply language | off / English |
+| Live summary | on with local Gemma or enabled suggestions |
 | Vocabulary | terms for the final model (Zloud, AJI, names) |
 | Corrections | phrase replacement rules, added from your edits |
 | Dictation style | Polished (well-formed text) or Word for word |

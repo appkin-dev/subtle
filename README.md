@@ -40,10 +40,22 @@ never leaves your PC.
 - **Notes that write themselves.** A few seconds after the call: the summary,
   the decisions, what you promised and what they promised. Click any item to
   jump to that moment in the recording.
+- **Meeting summary and replies.** Follow a running recap while people talk.
+  Turn on **Suggest replies** for two translated answers or ways to continue
+  after you speak. Review open questions in History after the call.
 - **Ask Claude about your meetings.** Turn on access over MCP, then ask "What
   did we decide about the release?" in Claude Desktop or Claude Code.
 - **Files.** Drop in an interview or a recorded call and get a transcript with
   speakers and a translation, at the best quality.
+
+<details>
+<summary>Suggested replies during a call, recording review and language settings</summary>
+
+![A translated question and two possible replies with Russian translations](docs/images/replies.png)
+![A saved recording with the summary, open question and reply drafts](docs/images/reply-review.png)
+![Separate translation and reply language settings](docs/images/replies-settings.png)
+
+</details>
 
 ![A call in Subtle: each English line with its Spanish translation below](landing/assets/img/meeting.webp)
 

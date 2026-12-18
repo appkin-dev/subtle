@@ -174,14 +174,17 @@ def parse(answer: str) -> dict | None:
     return None
 
 
-def generate(sentences: list[dict], target: str | None) -> dict:
+def generate(sentences: list[dict], target: str | None, *, include_requests: bool = False) -> dict:
     """Notes on `sentences` (store.get_session's), written in the translation
     `target` language, English without one. Raises when the model fails."""
     sentences = [s for s in sentences if s["text"].strip()]
-    if not enough(sentences):
+    if not sentences or not (include_requests or enough(sentences)):
         raise ValueError("Too little was said for notes")
     lang = target or "en"
     system = SYSTEM.replace("{lang}", languages.name(lang) or lang)
+    if include_requests:
+        system += ("\nInclude unanswered requests for the listener's input under questions, even if "
+                   "phrased as statements. Cite the line where each request was made.")
     numbered = lines(sentences)
     has_me = any(s["speaker"] == "me" for s in sentences)
     split = parts(numbered, room(system))
