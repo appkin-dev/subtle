@@ -721,8 +721,11 @@ class Controller:
                 self._cancel_reply()
         if changed.keys() & {"llm_provider", "llm_models", "llm_url"}:
             self._switch_llm()
-        if reset_live and (session := self.session):
-            self._reply_changed(session.recorder.id)
+        if reset_live:
+            with self.lock:
+                # Only recheck actual speech. A meeting can still be waiting for its first line.
+                if self.session and self.lines:
+                    self._reply_changed(self.lines[-1]["session"])
         if "preferred_languages" in changed and (session := self.session):
             session.asr.preferred = changed["preferred_languages"]  # from the next stretch of speech on
         if "speech_language" in changed and (session := self.session):
