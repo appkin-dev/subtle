@@ -414,8 +414,8 @@ const RENDER = {
       <h2>About</h2><div class="group">
         ${row("Feedback", "Opens an email to the developer in your mail app, with your version, system and graphics card filled in. Nothing is sent until you send it.", `<button class="btn small" data-action="feedback">Send feedback</button>`)}
         ${row("Source code", S.update?.current
-            ? `The source of this version is on GitHub: github.com/muspelheim/subtle, tag v${esc(S.update.current)}.`
-            : "The source is on GitHub: github.com/muspelheim/subtle.",
+            ? `The source of this version is on GitHub: github.com/appkin-dev/subtle, tag v${esc(S.update.current)}.`
+            : "The source is on GitHub: github.com/appkin-dev/subtle.",
           `<button class="btn small" data-action="source">View source</button>`)}
         ${row("Licence", "Subtle is free software: you may use, share and change it under the GNU General Public License, version 3 or later (its text: gnu.org/licenses/gpl-3.0.html). It comes with no warranty. © 2026 Yauheni Padniuk. The open-source software and models it is built on have licences of their own.",
           S.legal ? `<span class="llm-field"><button class="btn small" data-legal="LICENSE.txt">GPL 3.0</button><button class="btn small" data-legal="THIRD-PARTY-NOTICES.txt">Third-party notices</button></span>` : "")}

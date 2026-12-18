@@ -42,7 +42,7 @@ files=("$out/Subtle_${version}"_*)
 (cd "$out" && for file in "Subtle_${version}"_*; do [[ "$file" == *.sig ]] || sha256sum "$file"; done >SHA256SUMS)
 download() {  # download FILE TEXT: a line about it, if this version has it
   if [[ -f "$out/$1" ]]; then
-    printf -- '- **[%s](https://github.com/muspelheim/subtle/releases/download/%s/%s)** %s\n' "$1" "$tag" "$1" "$2"
+    printf -- '- **[%s](https://github.com/appkin-dev/subtle/releases/download/%s/%s)** %s\n' "$1" "$tag" "$1" "$2"
   fi
 }
 mac="macOS 14.6 or later: drag it onto Applications. If macOS does not let it open, allow it in System Settings › Privacy & Security."

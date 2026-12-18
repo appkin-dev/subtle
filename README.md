@@ -13,7 +13,7 @@ never leaves your PC.
 
 ![Write and dictate in the same editor with a Russian draft and an editable English result](docs/images/writing.png)
 
-**[Download for Windows](https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe)** · [all releases](https://github.com/muspelheim/subtle/releases) · [subtle.appkin.dev](https://subtle.appkin.dev) · free and open source (GPL-3.0)
+**[Download for Windows](https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe)** · [all releases](https://github.com/appkin-dev/subtle/releases) · [subtle.appkin.dev](https://subtle.appkin.dev) · free and open source (GPL-3.0)
 
 ## Why it's different
 
@@ -100,7 +100,7 @@ hears the call a second time.
 This repository is the source. Each release is tagged `v<version>`, and
 **Settings › About › Source code** opens the tag of the version you're
 running. Bug reports and ideas are welcome as
-[issues](https://github.com/muspelheim/subtle/issues). You can also write to
+[issues](https://github.com/appkin-dev/subtle/issues). You can also write to
 hello@appkin.dev, or use **Settings › About › Send feedback**.
 
 ## Licence

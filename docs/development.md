@@ -188,7 +188,7 @@ same commit there first and put the files (`.dmg`, `.app.tar.gz`, `.commit`) int
 key's password at the very start and checks it with a test signature before
 building. Then `packaging/github-release.sh` tags the commit `v<version>`,
 pushes the tag (Settings → About → Source code leads there) and makes the
-[GitHub release](https://github.com/muspelheim/subtle/releases): every system's
+[GitHub release](https://github.com/appkin-dev/subtle/releases): every system's
 files, their `.sig` and `SHA256SUMS`, with the commits since the last release as notes.
 With `--no-publish` it stops after signing, in `build/release/<version>/`; then
 `infra/subtle/publish.sh <version> build/release/<version>` and

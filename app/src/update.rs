@@ -34,7 +34,7 @@ fn off() -> Option<&'static str> {
     } else if cfg!(debug_assertions) || std::env::var_os("SUBTLE_CORE").is_some() {
         Some("a development build does not update itself")
     } else if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() {
-        Some("only the AppImage updates itself: install newer packages from https://github.com/muspelheim/subtle/releases")
+        Some("only the AppImage updates itself: install newer packages from https://github.com/appkin-dev/subtle/releases")
     } else {
         None
     }

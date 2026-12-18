@@ -189,10 +189,10 @@ def test_source_opens_this_versions_tag_and_only_that(data, monkeypatch):
     opened = []
     monkeypatch.setattr(app.system, "open_path", opened.append)
     c = Controller()
-    assert c.api_source()["url"] == "https://github.com/muspelheim/subtle"  # run.cmd: no version known
+    assert c.api_source()["url"] == "https://github.com/appkin-dev/subtle"  # run.cmd: no version known
     c.update = {"current": "0.4.0"}
-    assert c.api_source()["url"] == "https://github.com/muspelheim/subtle/tree/v0.4.0"
-    assert opened == ["https://github.com/muspelheim/subtle", "https://github.com/muspelheim/subtle/tree/v0.4.0"]
+    assert c.api_source()["url"] == "https://github.com/appkin-dev/subtle/tree/v0.4.0"
+    assert opened == ["https://github.com/appkin-dev/subtle", "https://github.com/appkin-dev/subtle/tree/v0.4.0"]
 
 
 def test_asked_once_flags_are_settings():

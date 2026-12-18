@@ -1315,7 +1315,7 @@ def feedback_url(version: str | None, details: list[str]) -> str:
                                                          quote_via=urllib.parse.quote)
 
 
-SOURCE = "https://github.com/muspelheim/subtle"
+SOURCE = "https://github.com/appkin-dev/subtle"
 
 
 def source_url(version: str | None) -> str:
