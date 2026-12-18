@@ -198,7 +198,9 @@ mkdir -p ~/.config/subtle && docker run --rm -it --user "$(id -u):$(id -g)" -e H
 
 Its public part (`updater.key.pub`, one line) goes into `app/updater.pub` and
 into `subtle/updater.pub` of the `infra` repository. While that holds a
-placeholder, the build does not update itself and says so in Settings.
+placeholder, the build does not update itself and says so in Settings. On Windows
+only the installed Subtle updates itself (the setup leaves `uninstall.exe` beside
+it): the program alone would install a second Subtle from the update's setup.
 
 To release a version: raise `version` in `app/tauri.conf.json` and
 `app/Cargo.toml`, commit, then

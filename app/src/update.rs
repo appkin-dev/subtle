@@ -9,9 +9,10 @@
 //! ("Check now" does), and when the core does not start the shell offers a newer
 //! version, which may mend it (`newer`, `install_now`). Development builds (debug)
 //! never update themselves, nor does Linux's .deb: its files are the system's, and it
-//! would take root.
+//! would take root. Nor does Windows' program alone (Subtle-x64.exe): the setup an
+//! update runs would install a second Subtle, in %LOCALAPPDATA%\Subtle, and start that.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -33,11 +34,24 @@ fn off() -> Option<&'static str> {
         Some("this build has no update key")
     } else if cfg!(debug_assertions) {
         Some("a development build does not update itself")
+    } else if cfg!(windows) && !installed() {
+        Some("only the installed Subtle updates itself: download newer versions from https://github.com/appkin-dev/subtle/releases")
     } else if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() {
         Some("only the AppImage updates itself: install newer packages from https://github.com/appkin-dev/subtle/releases")
     } else {
         None
     }
+}
+
+/// Whether the setup installed this program. The program alone runs without one,
+/// wherever it is.
+fn installed() -> bool {
+    std::env::current_exe().is_ok_and(|exe| has_uninstaller(&exe))
+}
+
+/// The setup leaves its uninstaller beside the program it installs.
+fn has_uninstaller(exe: &Path) -> bool {
+    exe.parent().is_some_and(|dir| dir.join("uninstall.exe").is_file())
 }
 
 pub fn start(app: &AppHandle) {
@@ -191,5 +205,21 @@ async fn idle(app: &AppHandle) -> bool {
 fn report(app: &AppHandle, state: Value) {
     if let Some(controller) = app.state::<Shell>().controller() {
         controller.set_update(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_uninstaller;
+
+    #[test]
+    fn only_the_installed_program_updates() {
+        let dir = std::env::temp_dir().join(format!("subtle-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("Subtle.exe");
+        assert!(!has_uninstaller(&exe), "the program alone");
+        std::fs::write(dir.join("uninstall.exe"), b"").unwrap();
+        assert!(has_uninstaller(&exe), "installed by the setup");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
