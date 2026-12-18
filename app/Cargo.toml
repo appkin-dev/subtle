@@ -53,7 +53,7 @@ hex = "0.4"
 chrono = "0.4"
 rand = "0.9"
 # Reading the audio of files (no FFmpeg needed for the common formats).
-symphonia = { version = "0.5", features = ["all"] }
+symphonia = { version = "0.6", features = ["all"] }
 # llama.cpp's server arrives as a .zip (Windows) or a .tar.gz.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
