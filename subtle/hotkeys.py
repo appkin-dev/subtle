@@ -13,6 +13,7 @@ hotkeys are left to it unless the user turns them on there.
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 import time
 
@@ -61,6 +62,8 @@ class Hotkeys:
         threading.Thread(target=self._worker, name="hotkeys", daemon=True).start()
 
     def start(self) -> None:
+        if sys.platform.startswith("linux"):
+            return  # the Ubuntu desktop handles shortcuts through its application actions
         from pynput import keyboard
 
         self.keyboard = keyboard
@@ -157,6 +160,8 @@ class Hotkeys:
     def paste(self, text: str) -> None:
         """Type `text` into the focused window: through the clipboard (restored after)
         when it holds text or nothing, else key by key so an image on it survives."""
+        if sys.platform.startswith("linux"):
+            return  # the headless core displays the result on the Dictation page
         from .system import clipboard_text, set_clipboard_text
 
         self.released.wait(2.0)  # the hotkey's own keys up, or Ctrl+V lands as Ctrl+Alt+V

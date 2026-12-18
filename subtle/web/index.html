@@ -81,6 +81,10 @@
         <div class="dictation-card" id="dictation-card">
           <div class="dictation-state" id="dictation-state">Ready</div>
           <div class="kbd-row"><span class="kbd" id="dictation-hotkey"></span><span class="dim" id="dictation-mode-label"></span></div>
+          <div class="kbd-row" id="dictation-controls" hidden>
+            <button class="btn primary" id="dictate">Start dictation</button>
+            <button class="btn" id="cancel-dictation" hidden>Cancel</button>
+          </div>
           <div class="fields wide">
             <label class="field"><span>I speak</span><select id="dictation-language"></select></label>
             <svg class="arrow"><use href="#i-arrow"/></svg>

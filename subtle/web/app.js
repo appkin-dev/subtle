@@ -41,13 +41,17 @@ const attempt = (fn) => async (...args) => { try { await fn(...args); } catch (e
 const dirty = new Set();
 function mark(...parts) {
   parts.forEach((p) => dirty.add(p));
-  if (!mark.queued) { mark.queued = true; requestAnimationFrame(flush); }
+  if (!mark.queued && !document.hidden) { mark.queued = true; requestAnimationFrame(flush); }
 }
 function flush() {
   mark.queued = false;
+  if (document.hidden) return;
   const parts = [...dirty]; dirty.clear();
   for (const p of parts) RENDER[p]?.();
 }
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && dirty.size) mark();
+});
 
 const langName = (code) => S.languages.target[code] || S.languages.speech[code] || code;
 const short = (code) => (code || "").split("-")[0].toUpperCase();
@@ -199,7 +203,7 @@ function meetingEmpty() {
   <h2>Press Start when the call begins</h2>
   <p>Subtle listens to what plays in your headset and to your mic, shows live text, then a cleaner final version with speakers${s.target_language && st.translator !== "none" ? " and translation" : ""}.</p>
   <p class="try">No call right now? Play any video with speech, a talk or a podcast, and press Start.</p>
-  ${s.hotkey_dictation ? `<p class="try">Dictation: in any text field, hold <span class="kbd">${esc(prettyKey(s.hotkey_dictation))}</span> and speak.</p>` : ""}
+  ${s.hotkey_dictation && S.platform !== "linux" ? `<p class="try">Dictation: in any text field, hold <span class="kbd">${esc(prettyKey(s.hotkey_dictation))}</span> and speak.</p>` : ""}
   ${st.models === "loading" && st.loading ? `<p class="try dim">${esc(st.loading)}</p>` : ""}</div>`;
 }
 const fileFeed = new Feed($("#file-feed"));
@@ -216,6 +220,7 @@ const RENDER = {
 
   status() {
     const st = S.status;
+    updateTimer();
     const models = st.models === "ready" ? ["ok", `Models · ${st.backend || "CPU"}`]
       : st.models === "loading" ? ["busy", st.loading || "Loading models…"]
       : st.models === "idle" ? ["", "Models unloaded"] : ["bad", "Models: " + String(st.models).replace(/^error: /, "")];
@@ -309,6 +314,16 @@ const RENDER = {
     el.className = "dictation-state" + (state === "listening" ? " listening" : state === "working" ? " working" : "");
     el.textContent = { ready: "Ready", listening: "Listening…", working: `${S.dictationStep || "Transcribing"}…` }[state] || state;
     $("#dictation-hotkey").textContent = prettyKey(s.hotkey_dictation);
+    if (S.platform === "linux") {
+      $("#view-dictation .lead").textContent = "Start dictation, speak, then finish to copy the result. Paste it with Ctrl+V.";
+      $("#dictation-hotkey").parentElement.hidden = true;
+      $("#dictation-controls").hidden = false;
+      $("#dictate").disabled = state === "working";
+      $("#dictate").textContent = state === "listening" ? "Finish and copy" : "Start dictation";
+      $("#cancel-dictation").hidden = state !== "listening";
+      $("#view-dictation .try-box span").textContent = "Latest dictation";
+      $("#dictation-target").previousElementSibling.textContent = "Output language";
+    }
     $("#dictation-mode-label").textContent = s.dictation_mode === "toggle" ? "press to start, press again to type" : "hold while you speak";
     options($("#dictation-language"), [["", "Auto-detect"], ...speechLanguages()], s.dictation_language);
     options($("#dictation-target"), [["", "As spoken (no translation)"], ...byName(S.languages.target)], s.dictation_target);
@@ -373,11 +388,14 @@ const RENDER = {
         ${row("Final model", `${esc(S.models.find((m) => m.id === s.final_model)?.name || "")} — change it under Models.`, `<button class="btn small" data-goto="models">Models</button>`)}
       </div>
       <h2>Hotkeys</h2><div class="group">
+        ${S.platform === "linux" ? row("Desktop shortcuts", "Assign these commands in Ubuntu Settings → Keyboard → Custom Shortcuts. Run once to start and again to finish.",
+          "<div><code>subtle --toggle-meeting</code><br><code>subtle --toggle-dictation</code></div>") : `
         ${row("Start / stop a meeting", "Works while Subtle is in the background.", key("hotkey_meeting"))}
         ${row("Dictation", "Hold or toggle, see below.", key("hotkey_dictation"))}
         ${row("Dictation hotkey", "Hold it while you speak, or press once to start and once to finish.", select("dictation_mode", [["hold", "Hold"], ["toggle", "Toggle"]]))}
         ${row("Dictation indicator", "A small pill at the bottom of the screen while Subtle listens and types: you see it in any app.", toggle("dictation_overlay"))}
         ${row("In full-screen apps", "Off: in a game, a full-screen video or a presentation the keys go to it, and Subtle does not react (Shift + Space stays walk and jump).", toggle("full_screen_hotkeys"))}
+        `}
       </div>
       <h2>GPU memory</h2><div class="group">
         ${row("Unload models", "Models load when a meeting, a dictation or a file needs them (a dictation while you speak, a meeting while its audio is already recorded) and free the memory after this long unused.", select("unload_after_min", [[0, "Never"], [5, "After 5 minutes"], [15, "After 15 minutes"], [60, "After an hour"]]))}
@@ -385,7 +403,7 @@ const RENDER = {
       <h2>App</h2><div class="group">
         ${row("Tray icon", "Closing the window keeps Subtle running in the tray.", toggle("tray"))}
         ${row("Start hidden", "Open straight to the tray.", toggle("start_hidden"))}
-        ${row("Start with Windows", "Launch when you sign in.", toggle("autostart"))}
+        ${row(S.platform === "linux" ? "Start at login" : "Start with Windows", "Launch when you sign in.", toggle("autostart"))}
         ${row("Keep window on top", "Stay above the call window.", toggle("on_top"))}
       </div>
       ${S.update ? `<h2>Updates</h2><div class="group">
@@ -393,7 +411,7 @@ const RENDER = {
           `<button class="btn small" data-action="check-updates" ${["checking", "downloading", "installing"].includes(S.update.state) ? "disabled" : ""}>Check now</button>`)}
       </div>` : ""}
       <h2>About</h2><div class="group">
-        ${row("Feedback", "Opens an email to the developer in your mail app, with your version, Windows and graphics card filled in. Nothing is sent until you send it.", `<button class="btn small" data-action="feedback">Send feedback</button>`)}
+        ${row("Feedback", "Opens a draft in your mail app with the version and system details. Review it before sending.", `<button class="btn small" data-action="feedback">Send feedback</button>`)}
         ${row("Source code", S.update?.current
             ? `The source of this version is on GitHub: github.com/muspelheim/subtle, tag v${esc(S.update.current)}.`
             : "The source is on GitHub: github.com/muspelheim/subtle.",
@@ -575,6 +593,10 @@ const ON = {
   update(e) { S.update = e; mark("settings"); },
   dictation(e) {
     S.dictationState = e.state;
+    if (S.platform === "linux" && e.result) {
+      $("#dictation-try").value = e.result.typed || e.result.text || "";
+      if (e.result.typed) toast("Copied");
+    }
     if (e.state !== "working") S.dictationStep = null; else if (e.step) S.dictationStep = e.step;
     if (e.result) { S.dictation.unshift(e.result); S.dictation.length = Math.min(S.dictation.length, 50); }
     if (e.error) toast(e.error, true);
@@ -606,7 +628,7 @@ async function load() {
   Object.assign(S, {
     settings: st.settings, status: st.status, devices: st.devices, models: st.models, languages: st.languages,
     lines: st.lines, partials: st.partials, sessions: st.sessions, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, claude: st.claude,
-    suggestedTarget: st.suggested_target, gpu: st.gpu, legal: st.legal,
+    suggestedTarget: st.suggested_target, gpu: st.gpu, legal: st.legal, needsLlamaServer: st.needs_llama_server,
   });
   mark("nav", "status", "toolbar", "feed", "models", "history", "dictation", "fileOptions", "files", "settings", "notice", "welcome");
   if (S.settings.welcome_done === false) lookForHarnesses();  // the welcome offers those it finds
@@ -672,6 +694,8 @@ $("#pick-file").addEventListener("click", attempt(async () => {
 }));
 
 $("#open-sessions").addEventListener("click", attempt(() => api("open_sessions")));
+$("#dictate").addEventListener("click", attempt(() => api("dictate", { action: S.dictationState === "listening" ? "finish" : "start" })));
+$("#cancel-dictation").addEventListener("click", attempt(() => api("dictate", { action: "cancel" })));
 $("#dictation-clear").addEventListener("click", attempt(async (e) => {
   const b = e.currentTarget;
   if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Clear all?"; setTimeout(() => { delete b.dataset.sure; b.textContent = "Clear history"; }, 3000); return; }
@@ -776,9 +800,15 @@ $("#settings-page").addEventListener("keydown", (e) => {
   if ((e.target.id === "rule-from" || e.target.id === "rule-to") && e.key === "Enter") addRule();
 });
 
-setInterval(() => {
-  $("#timer").textContent = S.status.recording && S.status.started ? clock(Date.now() / 1000 - S.status.started) : "";
-}, 500);
+let timerTick;
+function updateTimer() {
+  clearTimeout(timerTick);
+  if (document.hidden) return;
+  const active = S.status.recording && S.status.started;
+  $("#timer").textContent = active ? clock(Date.now() / 1000 - S.status.started) : "";
+  if (active) timerTick = setTimeout(updateTimer, 1000);
+}
+document.addEventListener("visibilitychange", updateTimer);
 
 /* ---------------- history search, the session view, after-call notes, Claude ---------------- */
 
@@ -1001,7 +1031,10 @@ function welcomeChoice(id, title, about, extra = "") {
 RENDER.welcome = () => {
   if (S.settings.welcome_done !== false) return;
   const w = S.welcome, gpu = S.gpu;
-  if (w.target === undefined) w.target = S.suggestedTarget ?? "";
+  if (w.target === undefined) {
+    w.target = S.suggestedTarget ?? "";
+    if (S.needsLlamaServer) w.llm = "none";
+  }
   const strong = gpu && gpu.memory >= STRONG_GPU;
   const gemmaNote = strong ? `<span class="tag good">Recommended: ${esc(gpu.name)}, ${Math.round(gpu.memory / GB)} GB</span>`
     : gpu && gpu.memory >= DISCRETE_GPU ? `<div class="about">${esc(gpu.name)} has ${Math.round(gpu.memory / GB)} GB: if Gemma does not fit there, it runs on the processor, a few seconds a sentence.</div>`
@@ -1015,11 +1048,11 @@ RENDER.welcome = () => {
     <label class="field"><span>Translate meetings into</span>
       <select id="welcome-target">${[["", "Off (transcribe only)"], ...byName(S.languages.target)].map(([v, l]) =>
         `<option value="${esc(v)}" ${v === w.target ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
-    <p class="dim">Each line of a call, as it is said, then in this language${S.suggestedTarget && w.target === S.suggestedTarget ? ", as your Windows is set up" : ""}. Dictation types English whatever you speak: change it on the Dictation page.</p>
+    <p class="dim">Read each line of a call in the original language and its translation. Dictation has its own language settings.</p>
     <h2>Language model</h2>
     <p class="dim">It translates, tidies up dictation and writes notes after a call.</p>
     <div class="choices">
-      ${choice("local", `Gemma 4 E4B on this computer · ${GEMMA_SIZE} download`, `<div class="about">Downloaded after the speech models. Nothing you say leaves the computer.</div>${gemmaNote}`)}
+      ${choice("local", `Gemma 4 E4B on this computer · ${GEMMA_SIZE} download`, `<div class="about">Downloaded after the speech models. Nothing you say leaves the computer.</div>${S.platform === "linux" ? '<div class="about">Requires llama-server on PATH or in ~/.local/bin.</div>' : gemmaNote}`)}
       <div id="welcome-found">${welcomeFound(choice)}</div>
       ${choice("api", "My own API key", `<div class="about">Anthropic, OpenAI, Google or any OpenAI-compatible server. The text of each request goes to that provider and is billed to your key; the audio never does.</div>`, providers)}
       ${choice("none", "Later", `<div class="about">Speech is transcribed; translation, polished dictation and notes wait until you choose in Settings.</div>`)}
@@ -1085,7 +1118,7 @@ RENDER.notice = () => {
     html = `<div><b>Tell the others Subtle is transcribing.</b> Recording a call can need everyone’s consent. You could say: “${esc(CONSENT_LINE)}”</div>
       <div class="acts"><button class="btn small" data-notice="consent-copy"><svg><use href="#i-copy"/></svg>Copy</button>
       <button class="btn small primary" data-notice="consent-ok">Got it</button></div>`;
-  } else if (s.welcome_done && !s.autostart && !s.autostart_offered && S.dictation.some((d) => d.typed)) {
+  } else if (S.platform !== "linux" && s.welcome_done && !s.autostart && !s.autostart_offered && S.dictation.some((d) => d.typed)) {
     html = `<div><b>Dictation works while Subtle runs.</b> Start it with Windows, quietly in the tray, so the hotkey is always there?</div>
       <div class="acts"><button class="btn small" data-notice="autostart-no">Not now</button>
       <button class="btn small primary" data-notice="autostart-yes">Start with Windows</button></div>`;

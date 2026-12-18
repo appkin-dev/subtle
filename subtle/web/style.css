@@ -62,7 +62,7 @@ nav button.active svg { color: var(--accent); }
 .chip { display: inline-flex; align-items: center; gap: 7px; }
 .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
 .chip.ok::before { background: var(--ok); }
-.chip.busy::before { background: var(--text); animation: pulse 1.2s ease-in-out infinite; }
+.chip.busy::before { background: var(--text); } /* Download progress already changes the label. */
 .chip.bad::before { background: var(--warn); }
 
 main { position: relative; min-width: 0; height: 100%; overflow: hidden; }
@@ -241,6 +241,7 @@ option { background: var(--panel); }
 .empty { color: var(--faint); padding: 22px 4px; }
 
 /* dictation */
+#dictation-try { max-width: none; min-height: 82px; padding: 10px 12px; }
 .dictation-card { display: flex; flex-direction: column; gap: 14px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
 .dictation-state { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
 .dictation-state::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--faint); }

@@ -30,6 +30,10 @@ def main() -> int:
     ap.add_argument("--browser", action="store_true", help="serve the UI and print its address, no window")
     ap.add_argument("--port", type=int, default=0, help="with --browser: a fixed port")
     ap.add_argument("--hidden", action="store_true", help="start in the tray")
+    if sys.platform.startswith("linux"):
+        commands = ap.add_mutually_exclusive_group()
+        commands.add_argument("--toggle-meeting", action="store_true", help="Ubuntu desktop shortcut")
+        commands.add_argument("--toggle-dictation", action="store_true", help="Ubuntu desktop shortcut")
     ap.add_argument("--classic", action="store_true", help="the old tkinter window")
     ap.add_argument("--probe", type=float, metavar="SECONDS")
     args = ap.parse_args()
@@ -191,6 +195,10 @@ def run_ui(args) -> int:
         from .system import alert
 
         traceback.print_exc()
+        if sys.platform.startswith("linux"):
+            alert(f"Subtle could not start. Check the GTK and WebKitGTK dependencies. "
+                  f"Run subtle --browser to open the interface in a browser.\n{type(e).__name__}: {e}")
+            return 1
         alert(f"Subtle could not start:\n{type(e).__name__}: {e}\n\n"
               f"Details: {data_dir() / 'subtle.log'}\n"
               "The same interface in a browser: run.cmd --browser")
@@ -199,6 +207,11 @@ def run_ui(args) -> int:
 
 def _run_ui(args) -> int:
     import threading
+
+    if sys.platform.startswith("linux") and not args.browser:
+        from .ubuntu import run
+
+        return run(args)
 
     from .controller import Controller
     from .server import Server

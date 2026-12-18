@@ -1,9 +1,10 @@
-"""Audio sources: WASAPI loopback (what the meeting plays), microphones, both
+"""Audio sources: WASAPI loopback or PulseAudio monitors, microphones, both
 mixed, WAV files. Every source hands 16 kHz mono float32 chunks to `on_pcm`.
 """
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 import wave
@@ -21,6 +22,7 @@ MUTED_AFTER = 3 * SAMPLE_RATE  # exact zeros this long from a mic (a live one al
 # start) crash the process. Every PyAudio()/terminate and stream open/start/close goes
 # through this lock; the audio callbacks themselves don't need it.
 PORTAUDIO = threading.Lock()
+USE_PULSE = sys.platform.startswith("linux")
 
 
 @dataclass
@@ -30,6 +32,7 @@ class Device:
     loopback: bool
     channels: int
     rate: int
+    pulse_source: str | None = None  # native name, independent of the displayed description
 
     @property
     def label(self) -> str:
@@ -37,8 +40,11 @@ class Device:
 
 
 def list_devices() -> tuple[list[Device], int | None, int | None]:
-    """WASAPI loopback + input devices, the default speakers' loopback and Windows'
-    default recording device: the mic you set up, the one calls use too."""
+    """The output monitors and inputs, plus the default monitor and microphone."""
+    if USE_PULSE:
+        from .pulse import devices
+
+        return devices()
     import pyaudiowpatch as pyaudio  # Windows-only fork of PyAudio with WASAPI loopback
 
     with PORTAUDIO:
@@ -85,7 +91,16 @@ class Downmixer:
         return self.resampler.resample_chunk(mono, last=last)
 
 
-class DeviceCapture:
+def DeviceCapture(device: Device, on_pcm, on_error=None):
+    """Open the same mono PCM interface on either desktop."""
+    if device.pulse_source is not None:
+        from .pulse import Capture
+
+        return Capture(device, on_pcm, on_error)
+    return WasapiCapture(device, on_pcm)
+
+
+class WasapiCapture:
     def __init__(self, device: Device, on_pcm):
         import pyaudiowpatch as pyaudio
 

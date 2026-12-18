@@ -2,7 +2,7 @@
 
 **Speak your language. Type in English.**
 
-Hold `Ctrl + Shift + Space`, say it the way you'd say it at home, let go.
+On Windows, hold `Ctrl + Shift + Space`, say it the way you'd say it at home, let go.
 Polished English lands wherever your cursor is: Slack, Gmail, Jira, a pull
 request. On a decent graphics card it takes about half a second, and the audio
 never leaves your PC.
@@ -61,6 +61,23 @@ never leaves your PC.
 
 Subtle updates itself. A headset works best: with speakers, your microphone
 hears the call a second time.
+
+## Ubuntu 24.04 LTS (amd64)
+
+The [Ubuntu build instructions](docs/development.md#ubuntu-2404-amd64)
+cover the desktop package and running from source. Subtle reads the selected
+output monitor and microphone separately through PulseAudio or PipeWire.
+Use **Dictation → Start dictation → Finish and copy** to dictate on Wayland
+or X11. Paste with Ctrl+V. See the [Ubuntu guide](docs/guide.md#ubuntu)
+for local translation, keyboard shortcuts and tray support.
+
+<details>
+<summary>Ubuntu controls in the shared interface, previewed on Windows with WebView2</summary>
+
+![Dictation controls for the Ubuntu desktop](docs/images/ubuntu.png)
+![Ubuntu shortcut commands, tray options and login settings](docs/images/ubuntu-settings.png)
+
+</details>
 
 ## Learn more
 

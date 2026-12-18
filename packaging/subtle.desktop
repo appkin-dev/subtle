@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Subtle
+Comment=Transcribe and translate calls, recordings and dictation
+Exec=subtle
+Icon=subtle
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+StartupNotify=true
+Actions=Meeting;Dictation;
+
+[Desktop Action Meeting]
+Name=Start or stop meeting
+Exec=subtle --toggle-meeting
+
+[Desktop Action Dictation]
+Name=Start or finish dictation
+Exec=subtle --toggle-dictation

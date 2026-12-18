@@ -138,7 +138,7 @@ class Dictation:
 
             self.chunks, self.mic = [], mic
             try:
-                self.capture = DeviceCapture(mic, self._heard)
+                self.capture = DeviceCapture(mic, self._heard, lambda message: self.controller.emit("error", message=message))
                 self.capture.start()
             except Exception as e:
                 self.capture = None

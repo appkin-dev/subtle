@@ -1,5 +1,4 @@
-"""Windows integration: start with Windows, the clipboard, one running copy, error boxes,
-the graphics card and the user's languages."""
+"""Desktop integration, startup preferences, graphics and language detection."""
 
 from __future__ import annotations
 
@@ -14,11 +13,33 @@ NAME = "Subtle"
 
 
 def launcher() -> Path:
-    return Path(__file__).resolve().parent.parent / "run.cmd"
+    return Path(__file__).resolve().parent.parent / ("run.sh" if sys.platform.startswith("linux") else "run.cmd")
+
+
+def open_folder(path: Path) -> None:
+    """Only hand a directory to the desktop, even if a recording path was edited."""
+    import subprocess
+
+    if not path.is_dir():
+        raise NotADirectoryError(path)
+    subprocess.Popen(["xdg-open", str(path.resolve())], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def set_autostart(enabled: bool) -> None:
-    """Add or remove Subtle from the user's Run key (HKCU, no admin needed)."""
+    """Set up login for this user with XDG autostart or the Windows Run key."""
+    if sys.platform.startswith("linux"):
+        target = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart/subtle.desktop"
+        if enabled:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            path = str(launcher()).replace("%", "%%")
+            for c in ('\\', '"', '$', '`'):
+                path = path.replace(c, '\\' + c)
+            target.write_text(f'[Desktop Entry]\nType=Application\nName=Subtle\nExec="{path}" --hidden\n',
+                              encoding="utf-8")
+        else:
+            target.unlink(missing_ok=True)
+        return
     if sys.platform != "win32":
         return
     import winreg
@@ -35,6 +56,8 @@ def set_autostart(enabled: bool) -> None:
 
 def alert(text: str) -> None:
     """A message box: the only way an app without a console can say it failed to start."""
+    if sys.platform.startswith("linux"):
+        print(text, file=sys.stderr)
     if sys.platform == "win32":
         import ctypes
 

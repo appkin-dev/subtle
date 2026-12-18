@@ -61,6 +61,7 @@ class Controller:
         self.lines: list[dict] = []
         self.partials: dict[int, str] = {}
         self.devices: list = []
+        self.device_error = None
         self.default_speakers = self.default_mic = None
         self.hotkeys_paused = False        # the UI is recording a new hotkey
         self.window = None                 # set by window.py
@@ -144,7 +145,10 @@ class Controller:
         def progress(spec, done, total):
             share = done / max(total, 1)
             with self.lock:
-                self.downloading = f"Downloading {spec.name}… {int(share * 100)}%"
+                label = f"Downloading {spec.name}… {int(share * 100)}%"
+                if label == self.downloading and done != total:
+                    return
+                self.downloading = label
                 self.downloads[spec.id] = share
                 fetched.add(spec.id)
             self.emit("download", id=spec.id, progress=share)
@@ -329,7 +333,9 @@ class Controller:
         try:
             from .audio import list_devices
             found, speakers, mic = list_devices()
-        except Exception:  # no WASAPI here (PyAudioWPatch is Windows-only)
+            self.device_error = None
+        except Exception as e:
+            self.device_error = str(e)
             found, speakers, mic = [], None, None
         with self.lock:
             self.devices = found
@@ -424,7 +430,7 @@ class Controller:
         s["target_language"] = self._target(s["target_language"], "This meeting")
         speakers = self._resolve(s["meeting_device"], self.default_speakers, "Meeting audio")
         if speakers is None:
-            raise RuntimeError("No meeting audio device")
+            raise RuntimeError(self.device_error or "No meeting audio device")
         mic = None
         if s["mic_device"] != "off":
             mic = self._resolve(s["mic_device"], self.default_mic, "Microphone")
@@ -432,10 +438,13 @@ class Controller:
 
         from .audio import DeviceCapture, Mixer
 
+        def capture(device, feed):
+            return DeviceCapture(device, feed, lambda message: self.emit("error", message=message))
+
         def make_source(feed):
             if mic is None:
-                return DeviceCapture(speakers, feed)
-            return Mixer(lambda f: DeviceCapture(speakers, f), lambda f: DeviceCapture(mic, f), feed,
+                return capture(speakers, feed)
+            return Mixer(lambda f: capture(speakers, f), lambda f: capture(mic, f), feed,
                          lambda: self.emit("error", message=f"No sound from {mic.label}: it is muted, "
                                            "so your voice is not transcribed. Unmute it or pick another mic."))
 
@@ -606,6 +615,7 @@ class Controller:
             "dictations": self.api_dictations(),
             "update": self.update,
             "platform": sys.platform,
+            "needs_llama_server": sys.platform.startswith("linux") and not llm.server_installed(),
             "claude": mcp.setup(),  # Settings › Claude
             # The welcome: what to suggest translating into, and whether Gemma would have a GPU.
             "suggested_target": languages.suggest_target(system.preferred_languages()),
@@ -748,6 +758,20 @@ class Controller:
         self.hotkeys_paused = bool(paused)
         return {}
 
+    def api_dictate(self, action: str) -> dict:
+        """Explicit dictation controls for desktops without a global keyboard hook."""
+        if not sys.platform.startswith("linux") or self.dictation is None:
+            raise RuntimeError("Use the Ubuntu desktop window for dictation")
+        if action == "start":
+            self.dictation.press()
+        elif action == "finish":
+            self.dictation.release()
+        elif action == "cancel":
+            self.dictation.cancel()
+        else:
+            raise ValueError("Unknown dictation action")
+        return {}
+
     # ---- models list, downloads ----------------------------------------------
 
     def model_list(self) -> list[dict]:
@@ -859,6 +883,8 @@ class Controller:
         folder.mkdir(parents=True, exist_ok=True)
         if sys.platform == "win32":
             os.startfile(folder)
+        elif sys.platform.startswith("linux"):
+            system.open_folder(folder)
         return {"path": str(folder)}
 
     def api_open(self, path: str) -> dict:
@@ -867,6 +893,8 @@ class Controller:
             raise PermissionError("Only recordings can be opened")
         if sys.platform == "win32":
             os.startfile(target)
+        elif sys.platform.startswith("linux"):
+            system.open_folder(target)
         return {}
 
     def api_delete_session(self, path: str) -> dict:

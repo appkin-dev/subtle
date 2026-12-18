@@ -75,6 +75,7 @@ def test_portaudio_is_never_set_up_and_torn_down_at_once(monkeypatch):
 
     from subtle import audio
 
+    monkeypatch.setattr(audio, "USE_PULSE", False)
     inside, most = [0], [0]
     gate = threading.Lock()
 
