@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 
-from . import models
+from . import languages, models
 
 DEFAULTS = {
     "preferred_languages": [],   # the locales Auto-detect picks from, also first in the lists; [] = any
@@ -14,6 +14,10 @@ DEFAULTS = {
     "mic_device": None,          # device label; None = Windows' default mic, "off" = none
     "speech_language": None,     # locale such as "en-US"; None = detect
     "target_language": None,     # translation target; None = transcribe only. The welcome asks
+    "file_target": "meeting",    # follow meetings, a separate language, or None for transcription only
+    "reply_enabled": False,      # opt in to additional model requests during calls and after recording
+    "reply_language": "en",      # the two drafts
+    "reply_translation": None,   # summary and translations follow the transcript target by default
     # Dictation
     "dictation_language": None,
     "dictation_target": "en",    # None = paste what was said
@@ -75,6 +79,13 @@ class Settings:
 
     def update(self, changes: dict) -> dict:
         """Apply the known keys of `changes`, save, and return what changed."""
+        for key in ("reply_language", "reply_translation", "file_target"):
+            if key not in changes or (key != "reply_language" and changes[key] is None):
+                continue
+            if changes[key] not in languages.TARGET and not (key == "file_target" and changes[key] == "meeting"):
+                raise ValueError("Choose a supported language")
+        if "reply_enabled" in changes and not isinstance(changes["reply_enabled"], bool):
+            raise ValueError("Choose whether to suggest replies")
         with self.lock:
             changed = {k: v for k, v in changes.items() if k in DEFAULTS and self.values[k] != v}
             self.values.update(changed)

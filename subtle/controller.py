@@ -18,6 +18,7 @@ import webbrowser
 from functools import partial
 from pathlib import Path
 
+from . import replies
 from . import (asr, cloud, dictation, harness, languages, llm, mcp, models as catalog, notes, rules, store, system,
                translate)
 from .pipeline import LiveSession
@@ -59,6 +60,10 @@ class Controller:
         self.stops_at: float | None = None  # the call looks over: when its recording stops (time.time)...
         self.ask_at = 0.0                   # ...and when to ask again whether it is over
         self.lines: list[dict] = []
+        self.reply_changed = threading.Condition(self.lock)
+        self.reply_turn: tuple[str, float] | None = None  # session and earliest time to check this turn
+        self.reply_job: threading.Thread | None = None
+        self.reply: dict | None = None
         self.partials: dict[int, str] = {}
         self.devices: list = []
         self.default_speakers = self.default_mic = None
@@ -106,7 +111,7 @@ class Controller:
     def _busy(self) -> bool:
         """Something is using the models right now."""
         with self.lock:
-            return bool(self.session or self.starting or self.stopping or self.notes_queue
+            return bool(self.session or self.starting or self.stopping or self.notes_queue or self.reply_job
                         or (self.file_job and self.file_job.is_alive())
                         or (self.dictation is not None and (self.dictation.busy or self.dictation.listening)))
 
@@ -456,7 +461,7 @@ class Controller:
             except Exception:
                 pass  # the session's threads say so
             try:
-                if s["target_language"]:
+                if s["target_language"] or (s["reply_enabled"] and llm.chosen()):
                     self._prepare_translator()
             finally:
                 loaded.set()
@@ -485,6 +490,7 @@ class Controller:
             if session is None:
                 return self.status()
             self.stopping, self.stops_at = True, None
+            self._cancel_reply()
         self.emit("status", **self.status())
         try:
             session.stop()
@@ -570,6 +576,8 @@ class Controller:
             else:
                 event = {"message": a[0]}
         self.emit(kind, **event)
+        if kind == "sentence" or (kind == "speaker" and a[1] == "me"):
+            self._reply_changed(session_id)
         if kind == "translation" and (a[2] or self.translation_failed):
             self.translation_failed = bool(a[2])
             self.emit("status", **self.status())  # show that translation is down (or back), not just this line
@@ -583,7 +591,70 @@ class Controller:
     def api_clear(self) -> dict:
         with self.lock:
             self.lines.clear()
+            self._cancel_reply()
         return {}
+
+    # ---- suggestions during a call ---------------------------------------------
+
+    def _cancel_reply(self) -> None:
+        """Under self.lock. Also invalidate a request that has already reached the model."""
+        self.reply_turn = None
+        self.reply_changed.notify_all()
+        if self.reply is not None:
+            self.reply = None
+            self.emit("reply", result=None)
+
+    def _reply_changed(self, session_id: str) -> None:
+        """One worker at most. A burst of sentences replaces the pending turn.
+        The microphone's 'me' label follows its sentence immediately (LiveSession._emit)."""
+        with self.reply_changed:
+            if not self.session or self.session.recorder.id != session_id or self.closing:
+                return
+            if not self.settings["reply_enabled"] or not llm.chosen():
+                return
+            if not self.lines or self.lines[-1]["speaker"] == "me":
+                self._cancel_reply()
+                return
+            if self.reply is not None:
+                self._cancel_reply()  # do not show an old answer while checking a new turn
+            self.reply_turn = (session_id, time.monotonic() + replies.PAUSE)
+            self.reply_changed.notify_all()
+            if self.reply_job is None:
+                self.reply_job = threading.Thread(target=self._reply_worker, name="replies", daemon=True)
+                self.reply_job.start()
+
+    def _reply_worker(self) -> None:
+        while True:
+            with self.reply_changed:
+                turn = self.reply_turn
+                if turn is None or self.closing or self.session is None:
+                    self.reply_job = None
+                    break
+                session, deadline = turn
+                if (delay := deadline - time.monotonic()) > 0:
+                    self.reply_changed.wait(delay)
+                    continue
+                lines = [dict(line) for line in self.lines[-replies.CONTEXT:] if line["session"] == session]
+                read = self.settings["reply_translation"] or self.session.target or "ru"
+                write = self.settings["reply_language"]
+            try:
+                if not llm.running() and self.translator == "idle":
+                    self._prepare_translator()
+                with self.lock:
+                    if turn is not self.reply_turn or self.closing:
+                        continue
+                    if not llm.running() and self.translator not in ("loading", "ready"):
+                        raise RuntimeError(f"The language model is not available: {self.translator}")
+                result = replies.live(lines, read, write)
+            except Exception as e:
+                result = {"error": str(e)}
+            with self.lock:
+                if turn is self.reply_turn and not self.closing:
+                    self.reply_turn = None
+                    self.reply = result
+                    self.emit("reply", result=result)
+        if not self.session:
+            self.after_use()
 
     # ---- state, settings ------------------------------------------------------
 
@@ -601,6 +672,7 @@ class Controller:
             "harnesses": [{"id": k, "name": h.name, "plan": h.plan, "company": h.company, "models": h.models,
                            "model": h.model, "sign_in": h.sign_in} for k, h in harness.HARNESSES.items()],
             "lines": lines,
+            "reply": self.reply,
             "partials": partials,
             "sessions": self.session_list(),
             "dictations": self.api_dictations(),
@@ -619,6 +691,10 @@ class Controller:
 
     def api_settings(self, changes: dict) -> dict:
         changed = self.settings.update(changes)
+        if changed.keys() & {"reply_enabled", "reply_language", "reply_translation",
+                             "llm_provider", "llm_models", "llm_url"}:
+            with self.lock:
+                self._cancel_reply()
         if changed.keys() & {"llm_provider", "llm_models", "llm_url"}:
             self._switch_llm()
         if "preferred_languages" in changed and (session := self.session):
@@ -919,7 +995,7 @@ class Controller:
             return s["notes"]
         if not llm.chosen():
             raise RuntimeError(llm.NOT_CHOSEN)
-        if not notes.enough(s["sentences"]):
+        if not notes.enough(s["sentences"]) and not (self.settings["reply_enabled"] and s["sentences"]):
             raise RuntimeError("Too little was said for notes")
         self._write_notes(session)
         return {"state": "working"}
@@ -927,8 +1003,9 @@ class Controller:
     def _auto_notes(self, session: str) -> None:
         """Notes on a meeting or file that just ended, unless it was short or next to nothing was said."""
         s = store.get_session(session)
-        if (not self.closing and llm.chosen() and s is not None and (s["duration_s"] or 0) >= AUTO_NOTES_S
-                and notes.enough(s["sentences"])):
+        if (not self.closing and llm.chosen() and s is not None and s["sentences"]
+                and (self.settings["reply_enabled"] or
+                     ((s["duration_s"] or 0) >= AUTO_NOTES_S and notes.enough(s["sentences"])))):
             self._write_notes(session)
 
     def _write_notes(self, session: str) -> None:
@@ -970,7 +1047,21 @@ class Controller:
                 self._prepare_translator()
                 if not llm.running():
                     raise RuntimeError(f"The language model is not available: {self.translator}")
-            made = notes.generate(s["sentences"], self.settings["target_language"])
+            settings = self.settings.snapshot()
+            suggest = settings["reply_enabled"]
+            target = settings["target_language"]
+            if suggest:
+                # The recording may have a separate file target or explicitly say "off".
+                recorded = _translated_to(s["about"]) if "Translate to:" in s["about"] else target
+                target = settings["reply_translation"] or recorded or "ru"
+            elif s["kind"] == "file":
+                target = _translated_to(s["about"]) or target
+            made = notes.generate(s["sentences"], target, include_requests=suggest)
+            if suggest and not self.closing and self.settings["reply_enabled"]:
+                try:
+                    made["replies"] = replies.review(made, s["sentences"], settings["reply_language"])
+                except Exception as e:  # losing a suggestion must never lose the actual notes
+                    self.emit("error", message=f"Reply suggestions unavailable: {e}")
             store.set_notes(session, made)
         except Exception as e:
             self.emit("notes", session=session, state="error", notes=None, error=str(e))
@@ -1018,6 +1109,8 @@ class Controller:
                 for line in self.lines:
                     if line.get("session") == session and line["id"] == sid:
                         line.update(text=text, translation=translation)
+                        if changed:
+                            self._reply_changed(session)
             self.emit("edited", session=session, id=sid, text=text, translation=translation)
             self._export(session)
         rule = rules.propose(old["text"], text)
@@ -1065,16 +1158,17 @@ class Controller:
             if self.file_job and self.file_job.is_alive():
                 raise RuntimeError("A file is already being transcribed")
             s = self.settings.snapshot()
-            s["target_language"] = self._target(s["target_language"], "This file")
+            target = s["target_language"] if s["file_target"] == "meeting" else s["file_target"]
+            target = self._target(target, "This file")
             folder = self._new_folder("_file")
 
             def run():
                 self.emit("file", started=True, name=source.name)
                 try:
                     transcribe_file(str(source), self.models_for_use(), s["speech_language"],
-                                    s["target_language"], s["vocabulary"], folder,
+                                    target, s["vocabulary"], folder,
                                     lambda kind, **data: self.emit(kind, **data), s["replacements"],
-                                    s["preferred_languages"])
+                                    s["preferred_languages"], self._prepare_translator)
                     self.emit("file", done=True, progress=1.0)
                     self._auto_notes(folder.name)
                 except Exception as e:
