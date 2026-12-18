@@ -241,12 +241,17 @@ option { background: var(--panel); }
 .empty { color: var(--faint); padding: 22px 4px; }
 
 /* dictation */
-.dictation-card { display: flex; flex-direction: column; gap: 14px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
-.dictation-state { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
-.dictation-state::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--faint); }
-.dictation-state.listening::before { background: var(--accent); animation: pulse 1s ease-in-out infinite; }
-.dictation-state.working::before { background: var(--text); animation: pulse .7s ease-in-out infinite; }
-.kbd-row { display: flex; gap: 12px; align-items: center; }
+.dictation-card { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.dictation-card > svg { color: var(--dim); }
+.dictation-state { font-weight: 600; }
+.dictation-state.listening { color: var(--warn); }
+.dictation-state.working { color: var(--dim); }
+.kbd-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#voice-options { margin-left: auto; }
+#voice-options[aria-expanded=true] { background: var(--panel-2); }
+#voice-fields { flex-basis: 100%; padding-top: 12px; border-top: 1px solid var(--line); }
+#voice-fields .field { flex: 1 1 145px; }
+#voice-fields select { width: 100%; }
 .kbd { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; padding: 4px 10px; border-radius: 7px; border: 1px solid var(--line-2); border-bottom-width: 2px; background: var(--panel-2); }
 
 /* files */
@@ -345,19 +350,18 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 3px; p
 /* The empty meeting: what to try */
 .empty-state .try { margin-top: 10px; font-size: 13px; }
 .empty-state .kbd { font-size: 12px; padding: 2px 7px; }
-.try-box { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
-.try-box span { font-size: 12.5px; color: var(--dim); }
-.try-box textarea { width: 100%; resize: vertical; min-height: 64px; }
 
-/* Written drafts */
-#view-writing textarea { display: block; width: 100%; height: auto; max-width: none; min-height: 68px; resize: vertical; margin: 8px 0 16px; padding: 12px 14px; line-height: 1.55; }
-#view-writing .page-head label { font-weight: 600; }
-#view-writing .field select { min-width: 154px; }
-#view-writing button:disabled { opacity: .55; cursor: default; }
+/* Shared draft and result */
+#view-dictation textarea { display: block; width: 100%; height: auto; max-width: none; min-height: 68px; resize: vertical; margin: 8px 0 16px; padding: 12px 14px; line-height: 1.55; }
+#view-dictation .page-head label { font-weight: 600; margin-right: auto; }
+.draft-head { gap: 8px; margin-top: 18px; }
+#writing-target, #writing-style { min-width: 154px; }
+#view-dictation button:disabled { opacity: .55; cursor: default; }
+#rewrite { margin-left: auto; }
 #writing-options { margin: 16px 0 6px; }
 #writing-options summary { cursor: pointer; color: var(--dim); width: fit-content; }
 #writing-options[open] summary { margin-bottom: 8px; color: var(--text); }
-#writing-info, #writing-options label { font-size: 13px; }
+#writing-info, #writing-options label { font-size: 12.5px; }
 #writing-message { color: var(--warn); margin-top: 8px; overflow-wrap: anywhere; }
 #writing-result { margin-top: 18px; }
 .untyped { color: var(--warn); }

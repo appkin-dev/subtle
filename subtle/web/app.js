@@ -314,11 +314,12 @@ const RENDER = {
     options($("#dictation-target"), [["", "As spoken (no translation)"], ...byName(S.languages.target)], s.dictation_target);
     options($("#dictation-style"), STYLES, s.dictation_style || "polish");
     $("#dictation-clear").hidden = !S.dictation.length;
-    $("#dictation-list").innerHTML = S.dictation.length ? S.dictation.map((d) =>
+    $("#dictation-list").innerHTML = S.dictation.length ? S.dictation.map((d, i) =>
       `<div class="item dictation-item"><div class="when"><b>${esc(when(d.at))}</b><span>${esc(short(d.lang) || "")}</span></div>
        <div class="text">${d.typed ? `<span style="color:var(--text)">${esc(d.typed)}</span>${d.typed !== d.heard ? `<br>${esc(d.heard)}` : ""}`
          : `<span class="untyped">Not typed</span> <span style="color:var(--text)">${esc(d.text)}</span>`}
-       <div class="timings">${esc(d.summary)}</div></div></div>`).join("")
+       <div class="timings">${esc(d.summary)}</div></div>
+       <button class="btn small" data-insert="${i}" title="Insert original words into the draft">Insert</button></div>`).join("")
       : `<div class="empty">Nothing dictated yet.</div>`;
   },
 
@@ -629,6 +630,7 @@ $("#nav").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-view]");
   if (!b) return;
   S.view = b.dataset.view; mark("nav");
+  if (S.view === "dictation") requestAnimationFrame(() => $("#dictation-try").focus());
   if (S.view === "history") attempt(async () => { S.sessions = await api("sessions"); mark("history"); })();
   if (S.view === "meeting") refreshDevices();
 });
@@ -1019,7 +1021,7 @@ RENDER.welcome = () => {
     <label class="field"><span>Translate meetings into</span>
       <select id="welcome-target">${[["", "Off (transcribe only)"], ...byName(S.languages.target)].map(([v, l]) =>
         `<option value="${esc(v)}" ${v === w.target ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
-    <p class="dim">Each line of a call, as it is said, then in this language${S.suggestedTarget && w.target === S.suggestedTarget ? ", as your Windows is set up" : ""}. Dictation types English whatever you speak: change it on the Dictation page.</p>
+    <p class="dim">Read each line of a call in the original language and its translation. Dictation has its own language settings.</p>
     <h2>Language model</h2>
     <p class="dim">It translates, tidies up dictation and writes notes after a call.</p>
     <div class="choices">

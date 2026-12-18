@@ -11,7 +11,7 @@ never leaves your PC.
 >
 > ⌨ **Tell Marta I'll send her the report on Thursday morning.**
 
-![Subtle's Dictation page: Spanish speech typed as polished English, with the time each step took](landing/assets/img/dictation.webp)
+![Write and dictate in the same editor with a Russian draft and an editable English result](docs/images/writing.png)
 
 **[Download for Windows](https://updates.subtle.appkin.dev/latest/Subtle-x64-setup.exe)** · [all releases](https://github.com/muspelheim/subtle/releases) · [subtle.appkin.dev](https://subtle.appkin.dev) · free and open source (GPL-3.0)
 
@@ -32,7 +32,7 @@ never leaves your PC.
 
 ## Also in the box
 
-- **Writing.** Type or paste a draft, polish it and translate it in one step.
+- **Write & dictate.** Type, paste or dictate into one draft. Polish and translate it in one step.
   Choose a style, add your own instructions and edit the result before copying it.
 - **Calls, live.** Zoom, Teams or Meet: every line appears as text with your
   translation under it and the speakers labelled, so you can keep up without
@@ -48,9 +48,9 @@ never leaves your PC.
 ![A call in Subtle: each English line with its Spanish translation below](landing/assets/img/meeting.webp)
 
 <details>
-<summary>Writing and language model settings</summary>
+<summary>Voice controls and language model settings</summary>
 
-![Writing with a Russian draft and an editable English result](docs/images/writing.png)
+![Voice settings and recent dictations in the draft editor](docs/images/voice.png)
 ![Settings for choosing languages and where the language model runs](docs/images/writing-settings.png)
 
 </details>

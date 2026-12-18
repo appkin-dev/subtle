@@ -38,7 +38,7 @@ You need:
    and a dictation is pasted only if it needs no translation. Everything
    together takes ~5 GB of graphics memory. The empty meeting page shows how
    to try it without a call (any video with speech, and Start) and the
-   dictation key; the Dictation page has a box to try dictation in.
+   dictation key. Try it inside **Write & dictate**.
 4. **A meeting:** choose the spoken language (for a meeting in one language
    that is more accurate than Auto) and the translation language, then press
    **Start** or `Ctrl + Alt + M` from any app.
@@ -94,9 +94,15 @@ rmdir /s /q "%LOCALAPPDATA%\io.github.muspelheim.subtle"   # models, settings, r
 rmdir /s /q "%LOCALAPPDATA%\subtle"                       # the venv for run.cmd
 ```
 
-## Writing
+## Write & dictate
 
-Paste or type a draft of up to 4,000 characters in **Writing**. Choose the output
+Type, paste or dictate into the same **Draft** box in **Write & dictate**.
+On Windows, focus the box and use your dictation shortcut. **Voice settings**
+controls the spoken language and how the shortcut writes in any app. Select
+**Insert** beside a recent dictation to bring its original words into the
+draft at the cursor. **Copy** beside the draft copies it as it stands.
+
+Rewrite up to 4,000 characters at a time. Choose the output
 language and style, then click **Rewrite** or press **Ctrl + Enter** in the draft.
 The default is polished English. Choose **Original language** to edit without
 translating, or **Translate only** for a faithful translation. Edit the result
@@ -270,7 +276,7 @@ neither downloaded nor loaded, and all of it works where Gemma does not
   untranslated, with the reason in the status. A dictation is pasted
   untranslated, as spoken, only if no translation was needed; otherwise it is
   not pasted (untranslated text in someone else's window is worse than
-  nothing), it stays in the history on the Dictation page, and the pill says
+  nothing), it stays in **Recent dictations** under **Write & dictate**, and the pill says
   why. The same happens while Gemma is downloading.
 
 ## Settings
@@ -359,7 +365,7 @@ before and after guessing words and choosing threads (below):
   graphics card, there is no mark, although the processor does most of the
   work.
 - The dictation history grows without limit: the audio takes ~2 MB a minute
-  of speech. "Keep recordings" does not touch it; the Dictation page has a
+  of speech. "Keep recordings" does not touch it. **Write & dictate** has a
   button to clear it.
 - Headphones are better: with speakers the microphone hears the meeting a
   second time, and it reaches recognition twice (the echo is not taken for
