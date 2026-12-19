@@ -31,8 +31,9 @@ try {
     if ($LASTEXITCODE) { throw "cargo build failed" }
     Copy-Item "target\release\subtle.exe" (Join-Path $out "Subtle_${version}_x64.exe") -Force
     if ($Installer) {
-        if (-not (cargo tauri --version 2>$null)) { cargo install --locked tauri-cli --version "^2" }
-        if (-not (cargo about --version 2>$null)) { cargo install --locked cargo-about --features cli }
+        # Asked of the PATH: Windows PowerShell stops at a missing command's error output.
+        if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) { cargo install --locked tauri-cli --version "^2" }
+        if (-not (Get-Command cargo-about -ErrorAction SilentlyContinue)) { cargo install --locked cargo-about --features cli }
         $bash = Join-Path ${env:ProgramFiles} "Git\bin\bash.exe"
         if (-not (Test-Path $bash)) { throw "legal.sh needs Git for Windows' bash" }
         & $bash (Join-Path $root "packaging\legal.sh") windows

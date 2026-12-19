@@ -128,7 +128,9 @@ Until it is signed, SmartScreen asks for "More info → Run anyway". Before copy
 installer asks the running Subtle to quit (`Subtle.exe --quit`: it saves a meeting in
 progress, up to 2 minutes), then ends whatever still runs from its folder (Claude
 Desktop's MCP server `Subtle.exe mcp`: restart Claude Desktop after an update), and
-removes the `core\` folder an earlier version (the one with a Python core) left.
+removes what a version up to 0.5.0 (a shell, `subtle-app.exe`, around a Python core) left:
+`subtle-app.exe` and `core\`. That version knew no `--quit`: its shell is ended, and its core
+saves a meeting in progress by itself.
 
 ### Linux
 
@@ -171,8 +173,9 @@ To check a build on a Mac:
    menu bar's icon while a meeting records: the meeting is in History afterwards.
 
 The Linux and Mac parts of the Rust port (PulseAudio through `pactl`/`parec`, the desktop's
-global shortcuts, a Mac's tap in the same process) were written for those systems but built
-and checked on Windows only: build and check them there before a release.
+global shortcuts, a Mac's tap in the same process) build, and their MCP server answers, but
+recording, dictation and the window were checked on Windows only: check them there by hand
+before a release.
 
 ## Updates and releases
 
