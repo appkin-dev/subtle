@@ -232,14 +232,13 @@ fn ask(lines: &[Line], read: &str, write: &str, summary: Option<&str>, previous:
     Ok(json!({"summary": recap, "requests": items, "read": read, "write": write, "follow_up": follow_up}))
 }
 
-/// One round for `lines`, the summary, drafts or both in one request.
+/// One round for `lines` (lines_for), the summary, drafts or both in one request.
 /// Keep the recap independent of whether the current turn calls for an answer.
 pub fn live(lines: &[Line], read: &str, write: &str, previous: &str, suggest: bool, summarize: bool) -> Result<Option<Value>, String> {
     if lines.is_empty() {
         return Ok(None);
     }
-    let recent = &lines[lines.len().saturating_sub(CONTEXT)..];
-    ask(recent, read, write, None, previous, suggest, summarize).map(Some)
+    ask(lines, read, write, None, previous, suggest, summarize).map(Some)
 }
 
 /// Use the notes' open questions, already extracted across the full recording. Only

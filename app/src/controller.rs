@@ -1216,9 +1216,11 @@ impl Controller {
             let Some(summary) = summary else { return };
             result = json!({"summary": summary, "requests": []});
         } else {
-            if !round.drafts && result["error"].is_null() {
-                // the drafts on show are for this very line: they stay
-                if let Some(shown) = s.reply.clone().filter(|r| r["error"].is_null()) {
+            if !round.drafts {
+                // The drafts on show are for this very line: they stay, also when the
+                // summary failed.
+                let drafts = |r: &Value| r["requests"].as_array().is_some_and(|a| !a.is_empty());
+                if let Some(shown) = s.reply.clone().filter(|r| r["error"].is_null() && (result["error"].is_null() || drafts(r))) {
                     result = shown;
                 }
             }
@@ -1229,6 +1231,13 @@ impl Controller {
             || !result["error"].is_null();
         s.reply = useful.then_some(result);
         self.emit("reply", json!({"result": s.reply}));
+    }
+
+    /// The user closed the drafts: a later update of the summary must not bring them back.
+    fn api_dismiss_reply(&self) -> ApiResult {
+        let mut s = self.lock();
+        s.reply = s.reply.take().filter(|r| r["summary"].as_str().is_some_and(|x| !x.is_empty())).map(|r| json!({"summary": r["summary"], "requests": []}));
+        Ok(json!({}))
     }
 
     // ---- state, settings ------------------------------------------------------
@@ -2063,6 +2072,7 @@ impl Controller {
             "start" => self.api_start(),
             "stop" => self.api_stop(),
             "keep_recording" => self.api_keep_recording(),
+            "dismiss_reply" => self.api_dismiss_reply(),
             "clear" => self.api_clear(),
             "settings" => match args.get("changes") {
                 Some(Value::Object(changes)) => self.api_settings(changes),

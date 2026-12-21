@@ -10,8 +10,9 @@ pub const LENT: Duration = Duration::from_millis(400);
 
 /// The system's clipboard, text only.
 pub trait Clipboard {
-    /// None: it is empty, or holds something else.
-    fn text(&mut self) -> Option<String>;
+    /// None: there is nothing to give back. An error: there is, but it cannot be read, so
+    /// the clipboard is not to be borrowed.
+    fn text(&mut self) -> Result<Option<String>, String>;
     fn set(&mut self, text: &str) -> Result<(), String>;
 }
 
@@ -41,13 +42,13 @@ impl Borrowed {
     /// Put `text` on the clipboard. What it returns is for `give_back`.
     pub fn lend(&self, clipboard: &mut dyn Clipboard, text: &str) -> Result<u64, String> {
         let mut state = self.lock();
-        let now = clipboard.text();
+        let now = clipboard.text()?;
         // Pasted again before the last text went: what the user had is what that one replaced.
-        let old = match state.loan.take() {
-            Some(loan) if now.as_deref() == Some(loan.ours.as_str()) => loan.old,
+        let old = match &state.loan {
+            Some(loan) if now.as_deref() == Some(loan.ours.as_str()) => loan.old.clone(),
             _ => now,
         };
-        clipboard.set(text)?;
+        clipboard.set(text)?; // refused: the last loan stands, and is given back in its time
         state.turns += 1;
         let turn = state.turns;
         state.loan = Some(Loan { turn, ours: text.to_string(), old });
@@ -59,7 +60,7 @@ impl Borrowed {
     pub fn give_back(&self, clipboard: &mut dyn Clipboard, turn: u64, keep: bool) {
         let mut state = self.lock();
         let Some(loan) = state.loan.take_if(|loan| loan.turn == turn) else { return };
-        if let Some(old) = loan.old.filter(|_| !keep && clipboard.text().as_deref() == Some(loan.ours.as_str())) {
+        if let Some(old) = loan.old.filter(|_| !keep && clipboard.text().is_ok_and(|now| now.as_deref() == Some(loan.ours.as_str()))) {
             let _ = clipboard.set(&old);
         }
         self.state.1.notify_all();
@@ -75,14 +76,18 @@ impl Borrowed {
 mod tests {
     use super::*;
 
-    struct Fake(Option<String>);
+    /// what it holds, and whether it refuses more
+    struct Fake(Option<String>, bool);
 
     impl Clipboard for Fake {
-        fn text(&mut self) -> Option<String> {
-            self.0.clone()
+        fn text(&mut self) -> Result<Option<String>, String> {
+            Ok(self.0.clone())
         }
 
         fn set(&mut self, text: &str) -> Result<(), String> {
+            if self.1 {
+                return Err("another app has it".into());
+            }
             self.0 = Some(text.to_string());
             Ok(())
         }
@@ -90,7 +95,7 @@ mod tests {
 
     #[test]
     fn what_the_user_had_comes_back() {
-        let (borrowed, mut clipboard) = (Borrowed::default(), Fake(Some("theirs".into())));
+        let (borrowed, mut clipboard) = (Borrowed::default(), Fake(Some("theirs".into()), false));
         let turn = borrowed.lend(&mut clipboard, "dictated").unwrap();
         assert_eq!(clipboard.0.as_deref(), Some("dictated"));
         borrowed.give_back(&mut clipboard, turn, false);
@@ -99,7 +104,7 @@ mod tests {
 
     #[test]
     fn a_second_paste_does_not_take_the_first_text_for_theirs() {
-        let (borrowed, mut clipboard) = (Borrowed::default(), Fake(Some("theirs".into())));
+        let (borrowed, mut clipboard) = (Borrowed::default(), Fake(Some("theirs".into()), false));
         let first = borrowed.lend(&mut clipboard, "one").unwrap();
         let second = borrowed.lend(&mut clipboard, "two").unwrap();
         borrowed.give_back(&mut clipboard, first, false);
@@ -109,8 +114,19 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_that_fails_leaves_the_last_one_its_loan() {
+        let (borrowed, mut clipboard) = (Borrowed::default(), Fake(Some("theirs".into()), false));
+        let first = borrowed.lend(&mut clipboard, "one").unwrap();
+        clipboard.1 = true;
+        assert!(borrowed.lend(&mut clipboard, "two").is_err());
+        clipboard.1 = false;
+        borrowed.give_back(&mut clipboard, first, false);
+        assert_eq!(clipboard.0.as_deref(), Some("theirs"));
+    }
+
+    #[test]
     fn what_was_copied_meanwhile_stays() {
-        let (borrowed, mut clipboard) = (Borrowed::default(), Fake(Some("theirs".into())));
+        let (borrowed, mut clipboard) = (Borrowed::default(), Fake(Some("theirs".into()), false));
         let first = borrowed.lend(&mut clipboard, "one").unwrap();
         clipboard.0 = Some("copied".into());
         borrowed.give_back(&mut clipboard, first, false);
@@ -126,7 +142,7 @@ mod tests {
 
     #[test]
     fn text_that_could_not_be_typed_stays() {
-        let (borrowed, mut clipboard) = (Borrowed::default(), Fake(Some("theirs".into())));
+        let (borrowed, mut clipboard) = (Borrowed::default(), Fake(Some("theirs".into()), false));
         let turn = borrowed.lend(&mut clipboard, "dictated").unwrap();
         borrowed.give_back(&mut clipboard, turn, true);
         assert_eq!(clipboard.0.as_deref(), Some("dictated"));

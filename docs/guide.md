@@ -356,7 +356,7 @@ tells whether you are.
   and with Subtle. If it turns out not to answer, the request goes to a new
   process. Codex takes its request only as it starts: nothing is started ahead.
 - **At once.** Up to two lines of a meeting or a file are translated at the same
-  time (an API: four, Gemma: two).
+  time (an API: four, one on your own computer: one, Gemma: two).
 - **Speed.** Through WSL a sentence takes 0.8–3 s with Claude Code (`haiku`),
   nearly all of it the model's own time, and ~3.7 s with Codex; notes on a
   short meeting 3–4 s.

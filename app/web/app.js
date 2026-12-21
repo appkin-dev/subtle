@@ -1012,6 +1012,7 @@ for (const el of [$("#live-reply"), $("#session-notes")]) {
     if (e.target.closest("[data-dismiss]")) {
       S.reply = S.reply?.summary ? { summary: S.reply.summary, requests: [] } : null;
       mark("replies");
+      await api("dismiss_reply");
     }
     if (e.target.closest("[data-copy-reply]")) await copyText(e.target.closest(".reply-option").querySelector(".reply-text").textContent);
   }));

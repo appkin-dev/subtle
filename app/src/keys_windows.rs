@@ -92,8 +92,7 @@ impl Keys for WindowsKeys {
     /// holds text or nothing, else key by key so an image on it survives.
     fn paste(&self, hotkeys: &Hotkeys, text: &str) -> Result<bool, String> {
         hotkeys.wait_released(Duration::from_secs(2)); // the hotkey's own keys up, or Ctrl+V lands as Ctrl+Alt+V
-        let plain = clipboard_text().is_ok_and(|(plain, _)| plain);
-        let Some(turn) = plain.then(|| self.borrowed.lend(&mut TextClipboard, text).ok()).flatten() else {
+        let Ok(turn) = self.borrowed.lend(&mut TextClipboard, text) else {
             // rich content on the clipboard, or no clipboard: type it
             type_text(text);
             return Ok(true);
@@ -189,8 +188,11 @@ const CF_LOCALE: u32 = 16;
 struct TextClipboard;
 
 impl Clipboard for TextClipboard {
-    fn text(&mut self) -> Option<String> {
-        clipboard_text().ok().and_then(|(_, text)| text)
+    fn text(&mut self) -> Result<Option<String>, String> {
+        match clipboard_text()? {
+            (true, text) => Ok(text),
+            (false, _) => Err("it holds something other than text".into()),
+        }
     }
 
     fn set(&mut self, text: &str) -> Result<(), String> {

@@ -38,6 +38,12 @@ fn kept(local: bool) -> reqwest::Result<(Arc<Client>, bool)> {
     }
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(15))
+        // A connection the network has lost (another Wi-Fi, a night asleep) says nothing: the
+        // request would wait out its time on it. Asked every few seconds while one is under
+        // way, it is found dead in time to ask again on a new one; an unused one is not kept long.
+        .http2_keep_alive_interval(Duration::from_secs(4))
+        .http2_keep_alive_timeout(Duration::from_secs(4))
+        .pool_idle_timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("Subtle/", env!("CARGO_PKG_VERSION")));
     if local {

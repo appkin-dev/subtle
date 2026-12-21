@@ -383,7 +383,7 @@ impl Transcriber {
     /// Recognition does not keep up: seconds of audio wait for it, here or before the
     /// final pass. True until they are nearly gone.
     pub fn behind(&self) -> bool {
-        let waiting = self.queued.load(Ordering::SeqCst) + self.final_pass.waiting.load(Ordering::SeqCst);
+        let waiting = self.queued.load(Ordering::SeqCst) + self.final_pass.behind_by();
         let late = is_behind(waiting, self.late.load(Ordering::SeqCst));
         self.late.store(late, Ordering::SeqCst);
         late
@@ -759,6 +759,8 @@ pub struct FinalPass {
     queue: Mutex<Option<Receiver<Option<Job>>>>,
     /// samples waiting for it, those it is at not counted
     waiting: AtomicUsize,
+    /// it is at a stretch
+    busy: AtomicBool,
     /// its last stretch came back with an error, or it has no model
     pub failing: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -782,6 +784,7 @@ impl FinalPass {
             jobs: Mutex::new(Some(tx)),
             queue: Mutex::new(Some(rx)),
             waiting: AtomicUsize::new(0),
+            busy: AtomicBool::new(false),
             failing: AtomicBool::new(false),
             thread: Mutex::new(None),
         })
@@ -818,10 +821,18 @@ impl FinalPass {
         }
     }
 
+    /// Samples that wait for an earlier stretch. One given to an idle pass does not wait: it
+    /// is taken a moment later, and is itself longer than BEHIND when cut from a monologue.
+    fn behind_by(&self) -> usize {
+        let waiting = self.waiting.load(Ordering::SeqCst);
+        if self.busy.load(Ordering::SeqCst) { waiting } else { 0 }
+    }
+
     fn run(&self, rx: Receiver<Option<Job>>) {
         let load = self.model.lock().unwrap().take().expect("a model");
         let mut ready: Option<Option<(Model, Session)>> = None;
         while let Ok(Some(job)) = rx.recv() {
+            self.busy.store(true, Ordering::SeqCst); // before it leaves the count: see behind_by()
             self.waiting.fetch_sub(job.pcm.as_ref().map_or(0, Vec::len), Ordering::SeqCst);
             if let Some(pcm) = &job.pcm {
                 // loaded for the first stretch: what shows the live text goes before it
@@ -950,6 +961,16 @@ mod tests {
         assert!(is_behind(BEHIND, false));
         assert!(is_behind(CAUGHT_UP, true));
         assert!(!is_behind(CAUGHT_UP - 1, true));
+    }
+
+    #[test]
+    fn a_stretch_an_idle_final_pass_is_about_to_take_does_not_wait() {
+        let nothing = || Box::new(|_: &str| {});
+        let pass = FinalPass::new(Box::new(|| Err("none".into())), vec![], Box::new(|_, _, _, _| {}), Box::new(|_| {}), nothing());
+        pass.submit(1, Some(vec![0.0; 2 * BEHIND]), 0, None, vec![]);
+        assert_eq!(pass.behind_by(), 0);
+        pass.busy.store(true, Ordering::SeqCst); // it is at another
+        assert_eq!(pass.behind_by(), 2 * BEHIND);
     }
 
     #[test]

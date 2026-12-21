@@ -155,8 +155,8 @@ fn press_paste() -> Result<enigo::Enigo, String> {
 }
 
 impl Clipboard for arboard::Clipboard {
-    fn text(&mut self) -> Option<String> {
-        self.get_text().ok()
+    fn text(&mut self) -> Result<Option<String>, String> {
+        Ok(self.get_text().ok()) // unreadable too: there is no other way to type here
     }
 
     fn set(&mut self, text: &str) -> Result<(), String> {

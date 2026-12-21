@@ -139,11 +139,14 @@ const TRIES: u32 = 4;
 const WORKERS: usize = 4;
 
 /// How many lines are translated at once: at a turn every few seconds one is enough, but
-/// fast talk, a slow model and a file make a queue. An API takes them side by side; the
-/// local model has a slot more than this, for a summary or a dictation; a CLI is a
-/// process of ~155 MB each.
+/// fast talk, a slow model and a file make a queue. An API takes them side by side, but a
+/// server on this computer may answer one by one, and the time of the others would run out
+/// in its queue. The local model has a slot more than this, for a summary or a dictation
+/// (on the processor too two lines at once are done 40% sooner than one by one); a CLI is
+/// a process of ~155 MB each.
 fn at_once() -> usize {
     match llm::remote() {
+        Some(Remote::Api(p)) if crate::net::is_local(&p.url) => 1,
         Some(Remote::Api(_)) => WORKERS,
         Some(Remote::Cli(_)) | None => 2,
     }
