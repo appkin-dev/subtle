@@ -216,7 +216,7 @@ To release a version: raise `version` in `app/tauri.conf.json` and
 `app/Cargo.toml`, commit, then
 
 ```
-packaging/release.sh 0.5.0
+packaging/release.sh 0.6.0
 ```
 
 The script builds Windows' installer and program on Windows (`packaging/build-windows.ps1
