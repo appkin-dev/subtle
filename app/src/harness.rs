@@ -3,6 +3,9 @@
 //! ChatGPT plan. Subtle holds no key: the CLI signs in its own way, and Subtle runs
 //! it unmodified, one process per request, the request's text on stdin (never on the
 //! command line: a .cmd shim would hand it to cmd.exe, and wsl.exe mangles quotes).
+//! Claude Code's start is about half of a short request, so one process is started ahead
+//! and waits for the next (Spares); each still answers one request and ends, so nothing
+//! of one request is in the next.
 //! Like an API (cloud.rs), it is opt-in: the text of each request goes to Anthropic
 //! or OpenAI under the user's plan, and counts against its limits. Audio never does.
 //!
@@ -14,13 +17,15 @@
 //! its Google sign-in.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::cloud::AskError;
 
@@ -65,6 +70,12 @@ pub const NOTES_TOKENS: usize = 100_000;
 const SYSTEM: &str = "You are a text tool inside another app. Do what the message asks and answer with the result alone.";
 /// one not found or signed out is looked for again before a request, this often
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
+/// The effort of a short request (a line, a dictation): its answer takes about as long as
+/// the CLI's start, so a process is started ahead for it. Notes take many times that.
+const SHORT: &str = "low";
+/// A process waiting for a request (~155 MB) is ended after this long: nobody asks any
+/// more, or the sign-in and connections it started with have gone old.
+const SPARE_LIFE: Duration = Duration::from_secs(5 * 60);
 /// Codex's tools, off: a line of a meeting saying "read ~/.ssh/id_rsa" must find nothing to read it
 /// with. As config (-c), not --disable: a name this Codex does not know is then skipped, not an error.
 const CODEX_TOOLS: &[&str] = &[
@@ -360,11 +371,45 @@ pub fn ask(h: &Harness, system: &str, user: &str, schema: Option<&Value>, effort
             serde_json::to_string(schema).unwrap_or_default()
         ));
     }
+    let command = command(h, &found, effort);
+    let refs: Vec<&str> = command.iter().map(String::as_str).collect();
+    let ran = if h.id == "claude-code" {
+        SPARES.ask(&command, &text, timeout, effort == Some(SHORT))
+    } else {
+        run(&refs, Some(&text), timeout)
+    };
+    let done = match ran {
+        Ok(done) => Some(done),
+        Err(Ran::NotFound) => None,
+        Err(Ran::TimedOut) => return Err(AskError::Unreachable(format!("{} did not answer in {} s", h.name(), timeout.as_secs()))),
+        Err(Ran::Failed(e)) => return Err(AskError::Unreachable(format!("{} does not start: {e}", h.name()))),
+    };
+    let gone = match &done {
+        None => true,
+        Some(d) => found.wsl && d.code == Some(127) && d.stdout.trim().is_empty(), // env: no such file
+    };
+    if gone {
+        detect(true, Some(Duration::ZERO)); // uninstalled since: looked for again
+        return Err(AskError::Unreachable(format!("{} is not found any more at {}", h.name(), found.path)));
+    }
+    let done = done.expect("ran");
+    let answer = if h.id == "claude-code" { claude_answer(&done) } else { codex_answer(&done) }?;
+    answered(&found);
+    Ok(answer)
+}
+
+/// The command line that asks `h`, found at `found`: the request itself comes on stdin.
+fn command(h: &Harness, found: &Found, effort: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = if h.id == "claude-code" {
-        let mut a: Vec<String> = ["-p", "--safe-mode", "--setting-sources", "project", "--tools", "", "--no-session-persistence", "--output-format", "json", "--system-prompt", SYSTEM]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        // The request as a line of JSON, not plain text: for text it waits 3 s and gives up,
+        // and could not be started ahead.
+        let mut a: Vec<String> = [
+            "-p", "--safe-mode", "--setting-sources", "project", "--tools", "", "--no-session-persistence",
+            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--system-prompt", SYSTEM,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         if !h.model.is_empty() {
             a.extend(["--model".into(), h.model.clone()]);
         }
@@ -395,29 +440,159 @@ pub fn ask(h: &Harness, system: &str, user: &str, schema: Option<&Value>, effort
         vec![found.path.clone()]
     };
     command.append(&mut args);
-    let refs: Vec<&str> = command.iter().map(String::as_str).collect();
-    let done = match run(&refs, Some(&text), timeout) {
-        Ok(done) => Some(done),
-        Err(Ran::NotFound) => None,
-        Err(Ran::TimedOut) => return Err(AskError::Unreachable(format!("{} did not answer in {} s", h.name(), timeout.as_secs()))),
-        Err(Ran::Failed(e)) => return Err(AskError::Unreachable(format!("{} does not start: {e}", h.name()))),
-    };
-    let gone = match &done {
-        None => true,
-        Some(d) => found.wsl && d.code == Some(127) && d.stdout.trim().is_empty(), // env: no such file
-    };
-    if gone {
-        detect(true, Some(Duration::ZERO)); // uninstalled since: looked for again
-        return Err(AskError::Unreachable(format!("{} is not found any more at {}", h.name(), found.path)));
+    command
+}
+
+// ---- one started ahead ----------------------------------------------------------------
+
+static SPARES: Spares = Spares::new();
+
+/// A short request may come soon (the dictation key is down, a meeting starts): have a
+/// process waiting for it. Returns at once; nothing for Codex, which takes its request
+/// only at the start, or before the CLI is found.
+pub fn prepare(h: &Harness) {
+    if h.id != "claude-code" || h.problem().is_some() {
+        return;
     }
-    let done = done.expect("ran");
-    let answer = if h.id == "claude-code" { claude_answer(&done) } else { codex_answer(&done) }?;
-    answered(&found);
-    Ok(answer)
+    if let Some(found) = looked().and_then(|s| s.get(&h.id).cloned()) {
+        SPARES.prepare(&command(h, &found, Some(SHORT)));
+    }
+}
+
+/// End the process that waits, if any: the CLI is not in use now. A request under way
+/// goes on, and starts no other after it.
+pub fn rest() {
+    SPARES.rest();
+}
+
+/// The Claude Code process started ahead, at most one.
+struct Spares(Mutex<Kept>);
+
+struct Kept {
+    spare: Option<Spare>,
+    /// rest() calls so far: a request that sees it change starts no spare after itself
+    rests: u64,
+    /// a thread ends the spare in time
+    watched: bool,
+}
+
+struct Spare {
+    command: Vec<String>,
+    /// by the clock, which goes on while the computer sleeps
+    at: SystemTime,
+    process: Running,
+}
+
+impl Spare {
+    fn fresh(&mut self) -> bool {
+        self.at.elapsed().is_ok_and(|age| age < SPARE_LIFE) && matches!(self.process.child.try_wait(), Ok(None))
+    }
+}
+
+impl Spares {
+    const fn new() -> Spares {
+        Spares(Mutex::new(Kept { spare: None, rests: 0, watched: false }))
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn prepare(&'static self, command: &[String]) {
+        let rests = self.kept().rests;
+        self.start(command, rests);
+    }
+
+    /// Start a spare for `command` unless one waits, or rest() came since `rests`.
+    fn start(&'static self, command: &[String], rests: u64) {
+        let mut kept = self.kept();
+        if kept.rests != rests || kept.spare.as_mut().is_some_and(|s| s.command == command && s.fresh()) {
+            return;
+        }
+        let refs: Vec<&str> = command.iter().map(String::as_str).collect();
+        // one that does not start is reported by the request that needs it
+        let new = launch(&refs, true).ok().map(|process| Spare { command: command.to_vec(), at: SystemTime::now(), process });
+        let old = std::mem::replace(&mut kept.spare, new);
+        if kept.spare.is_some() && !kept.watched {
+            kept.watched = true;
+            std::thread::spawn(move || self.watch());
+        }
+        drop(kept);
+        drop(old); // ended here, not under the lock
+    }
+
+    /// End the spare once it is old, or dead. Until there is none.
+    fn watch(&self) {
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let mut kept = self.kept();
+            let old = if kept.spare.as_mut().is_some_and(|s| !s.fresh()) { kept.spare.take() } else { None };
+            let more = kept.spare.is_some();
+            kept.watched = more;
+            drop(kept);
+            drop(old);
+            if !more {
+                return;
+            }
+        }
+    }
+
+    fn rest(&self) {
+        let old = {
+            let mut kept = self.kept();
+            kept.rests += 1;
+            kept.spare.take()
+        };
+        drop(old);
+    }
+
+    /// Ask `text` of the spare if it is one of `command`, else of a new process; `next`:
+    /// then start another spare. A spare that fails costs time, never the request: a new
+    /// process is asked the same. Requests at once each have a process of their own.
+    fn ask(&'static self, command: &[String], text: &str, timeout: Duration, next: bool) -> Result<Output, Ran> {
+        let deadline = Instant::now() + timeout;
+        let mut request = json!({"type": "user", "message": {"role": "user", "content": text}}).to_string();
+        request.push('\n');
+        let (spare, rests) = {
+            let mut kept = self.kept();
+            let ours = kept.spare.as_ref().is_some_and(|s| s.command == command);
+            (if ours { kept.spare.take() } else { None }, kept.rests)
+        };
+        let mut done = None;
+        if let Some(mut spare) = spare.and_then(|mut s| s.fresh().then_some(s)) {
+            match spare.process.ask(&request, deadline) {
+                Ok(output) if claude_answer(&output).is_ok() => done = Some((output, spare.process)),
+                Err(Ran::TimedOut) => return Err(Ran::TimedOut),
+                _ => {} // it died, or was signed out when it started
+            }
+        }
+        let (output, process) = match done {
+            Some(done) => done,
+            None => {
+                let refs: Vec<&str> = command.iter().map(String::as_str).collect();
+                let mut process = launch(&refs, true)?;
+                (process.ask(&request, deadline)?, process)
+            }
+        };
+        let next = next && claude_answer(&output).is_ok();
+        let command = command.to_vec();
+        std::thread::spawn(move || {
+            if next {
+                self.start(&command, rests);
+            }
+            process.leave();
+        });
+        Ok(output)
+    }
+}
+
+/// The last of its lines, the one with the answer.
+fn is_result(line: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Value>(line).ok().filter(|v| v["type"] == "result")
 }
 
 fn claude_answer(done: &Output) -> Result<String, AskError> {
-    let Ok(result) = serde_json::from_str::<Value>(&done.stdout) else {
+    let Some(result) = done.stdout.lines().find_map(|l| is_result(l.as_bytes())) else {
         return Err(AskError::Unreachable(format!("Claude Code: {}", nonempty(last_words(done), "no answer"))));
     };
     let text = result.get("result").and_then(Value::as_str);
@@ -479,18 +654,37 @@ pub enum Ran {
     Failed(String),
 }
 
-/// `command` with `text` on stdin, in an empty folder (no project's instructions
-/// there), with no console window, its own folder on the PATH (a node shim's node is
-/// often beside it). UTF-8 both ways. wsl.exe starts in --cd's folder; on Windows'
-/// side it gets the temp folder itself: WSL holds the folder it was started in after
-/// it ends, and a folder of ours could not be removed.
+/// `command` with `text` on stdin: its output once it ends.
 pub fn run(command: &[&str], text: Option<&str>, timeout: Duration) -> Result<Output, Ran> {
-    let empty = std::env::temp_dir().join(format!("subtle-{}-{}", std::process::id(), rand::random::<u32>()));
+    let deadline = Instant::now() + timeout;
+    launch(command, false)?.ask(text.unwrap_or(""), deadline)
+}
+
+/// A process that has not been given its stdin yet. Ended when dropped.
+struct Running {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    /// what it wrote to stdout, once: up to the answer (true), or to its end
+    out: Receiver<(Vec<u8>, bool)>,
+    err: Option<JoinHandle<Vec<u8>>>,
+    folder: Option<PathBuf>,
+}
+
+/// Start `command` in an empty folder (no project's instructions there), with no console
+/// window, its own folder on the PATH (a node shim's node is often beside it). UTF-8 both
+/// ways. wsl.exe starts in --cd's folder; on Windows' side it gets the temp folder itself:
+/// WSL holds the folder it was started in after it ends, and a folder of ours could not be
+/// removed. `lines`: it answers in lines of JSON, the last one the result, and is done
+/// with that line, not when it ends.
+fn launch(command: &[&str], lines: bool) -> Result<Running, Ran> {
+    let mut folder = None;
     let cwd = if command[0] == "wsl.exe" {
         std::env::temp_dir()
     } else {
+        let empty = std::env::temp_dir().join(format!("subtle-{}-{}", std::process::id(), rand::random::<u32>()));
         let _ = std::fs::create_dir_all(&empty);
-        empty.clone()
+        folder = Some(empty.clone());
+        empty
     };
     let mut cmd = Command::new(command[0]);
     cmd.args(&command[1..]).current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -503,48 +697,93 @@ pub fn run(command: &[&str], text: Option<&str>, timeout: Duration) -> Result<Ou
         }
     }
     crate::system::no_window(&mut cmd);
-    let result = (|| {
-        let mut child = cmd.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Ran::NotFound } else { Ran::Failed(e.to_string()) })?;
-        let mut stdin = child.stdin.take();
-        let input = text.unwrap_or("").as_bytes().to_vec();
-        let writer = std::thread::spawn(move || {
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            if let Some(folder) = folder {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+            return Err(if e.kind() == std::io::ErrorKind::NotFound { Ran::NotFound } else { Ran::Failed(e.to_string()) });
+        }
+    };
+    let mut out = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut err = child.stderr.take().expect("stderr");
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        loop {
+            let from = all.len();
+            if !out.read_until(b'\n', &mut all).is_ok_and(|n| n > 0) {
+                let _ = tx.send((all, false));
+                return;
+            }
+            if lines && is_result(&all[from..]).is_some() {
+                let _ = tx.send((all, true));
+                let _ = std::io::copy(&mut out, &mut std::io::sink()); // it may still write as it ends
+                return;
+            }
+        }
+    });
+    let err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = err.read_to_end(&mut b);
+        b
+    });
+    let stdin = child.stdin.take();
+    Ok(Running { child, stdin, out: rx, err: Some(err), folder })
+}
+
+impl Running {
+    /// Give it `text`, all it gets on stdin, and wait for its output until `deadline`.
+    fn ask(&mut self, text: &str, deadline: Instant) -> Result<Output, Ran> {
+        let mut stdin = self.stdin.take();
+        let input = text.as_bytes().to_vec();
+        std::thread::spawn(move || {
             if let Some(stdin) = stdin.as_mut() {
                 let _ = stdin.write_all(&input);
             }
-            drop(stdin);
         });
-        let mut out = child.stdout.take().expect("stdout");
-        let mut err = child.stderr.take().expect("stderr");
-        let reader = std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = out.read_to_end(&mut b);
-            b
-        });
-        let err_reader = std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = err.read_to_end(&mut b);
-            b
-        });
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Ran::TimedOut);
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+        let Ok((stdout, answered)) = self.out.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
+            return Err(Ran::TimedOut);
+        };
+        if answered {
+            return Ok(Output { code: None, stdout: decode(&stdout), stderr: String::new() });
+        }
+        let Some(code) = self.ended(deadline)? else { return Err(Ran::TimedOut) };
+        let stderr = self.err.take().and_then(|e| e.join().ok()).unwrap_or_default();
+        Ok(Output { code: code.code(), stdout: decode(&stdout), stderr: decode(&stderr) })
+    }
+
+    /// Its exit status, waiting for it until `deadline`.
+    fn ended(&mut self, deadline: Instant) -> Result<Option<std::process::ExitStatus>, Ran> {
+        loop {
+            match self.child.try_wait() {
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                Ok(status) => return Ok(status),
                 Err(e) => return Err(Ran::Failed(e.to_string())),
             }
-        };
-        let _ = writer.join();
-        let stdout = reader.join().unwrap_or_default();
-        let stderr = err_reader.join().unwrap_or_default();
-        Ok(Output { code: status.code(), stdout: decode(&stdout), stderr: decode(&stderr) })
-    })();
-    let _ = std::fs::remove_dir_all(&empty);
-    result
+        }
+    }
+
+    /// It has answered: let it end by itself.
+    fn leave(mut self) {
+        let _ = self.ended(Instant::now() + Duration::from_secs(5));
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // First its stdin: a shim's child, or the process inside WSL, outlives the kill
+        // and ends at the end of its input.
+        self.stdin.take();
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        if let Some(folder) = &self.folder {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
 }
 
 /// UTF-8, as the CLIs write; wsl.exe's own messages (and its list) are UTF-16.
@@ -577,11 +816,130 @@ mod tests {
 
     #[test]
     fn answers_and_their_errors() {
-        let ok = Output { code: Some(0), stdout: r#"{"result": " fine ", "is_error": false}"#.into(), stderr: String::new() };
-        assert_eq!(claude_answer(&ok).unwrap(), "fine");
-        let out = Output { code: Some(1), stdout: r#"{"result": "Not logged in", "is_error": true}"#.into(), stderr: String::new() };
+        let ok = "{\"type\": \"system\", \"result\": \"no\"}\n{\"is_error\": false, \"result\": \" fine \", \"type\": \"result\"}\n";
+        assert_eq!(claude_answer(&Output { code: None, stdout: ok.into(), stderr: String::new() }).unwrap(), "fine");
+        let out = Output { code: Some(1), stdout: r#"{"type": "result", "result": "Not logged in", "is_error": true}"#.into(), stderr: String::new() };
         assert!(matches!(claude_answer(&out), Err(AskError::Unreachable(m)) if m.contains("Not logged in")));
+        let old = Output { code: Some(1), stdout: String::new(), stderr: "error: unknown option\n".into() };
+        assert!(matches!(claude_answer(&old), Err(AskError::Unreachable(m)) if m.contains("unknown option")));
         let codex = Output { code: Some(2), stdout: String::new(), stderr: "info\nERROR: quota\nbye".into() };
         assert!(matches!(codex_answer(&codex), Err(AskError::Unreachable(m)) if m == "Codex: ERROR: quota"));
+    }
+
+    /// A CLI that writes its process id to `log` as it starts, then answers its one request.
+    #[cfg(unix)]
+    fn fake(name: &str, answer: &str) -> (Vec<String>, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("subtle-fake-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = folder.join("log");
+        let script = format!("echo $$ >> '{}'; read -r line || exit 0; {answer}", log.display());
+        (vec!["/bin/sh".into(), "-c".into(), script], log)
+    }
+
+    #[cfg(unix)]
+    const ANSWER: &str = r#"echo '{"type":"system"}'; echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"by $$\"}""#;
+
+    #[cfg(target_os = "linux")]
+    fn started(log: &Path) -> Vec<String> {
+        std::fs::read_to_string(log).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn soon(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("not in 5 s: {what}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn alive(pid: &str) -> bool {
+        Path::new("/proc").join(pid).exists()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn waiting(spares: &Spares) -> bool {
+        spares.kept().spare.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_request_takes_the_process_that_waits() {
+        static SPARES: Spares = Spares::new();
+        let (command, log) = fake("takes", ANSWER);
+        let ask = || claude_answer(&SPARES.ask(&command, "hi", Duration::from_secs(10), true).ok().unwrap()).unwrap();
+        SPARES.prepare(&command);
+        SPARES.prepare(&command); // one is enough
+        soon("the spare starts", || started(&log).len() == 1);
+        assert_eq!(ask(), format!("by {}", started(&log)[0]));
+        soon("the next one starts", || waiting(&SPARES) && started(&log).len() == 2);
+        assert_eq!(ask(), format!("by {}", started(&log)[1]));
+        // several at once: each has its own
+        let mut by: Vec<String> = std::thread::scope(|s| (0..4).map(|_| s.spawn(ask)).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect());
+        by.sort();
+        by.dedup();
+        assert_eq!(by.len(), 4);
+        // at rest nothing is left, nor starts
+        std::thread::sleep(Duration::from_millis(200));
+        SPARES.rest();
+        assert!(!waiting(&SPARES));
+        soon("all have ended", || started(&log).iter().all(|pid| !alive(pid)));
+        let _ = std::fs::remove_dir_all(log.parent().unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_bad_spare_costs_no_request() {
+        static SPARES: Spares = Spares::new();
+        // another model's: not this request's
+        let (other, other_log) = fake("other", ANSWER);
+        let (command, log) = fake("bad", ANSWER);
+        SPARES.prepare(&other);
+        soon("the other starts", || started(&other_log).len() == 1);
+        assert!(SPARES.ask(&command, "hi", Duration::from_secs(10), false).is_ok());
+        assert_eq!(started(&other_log).len(), 1);
+        // dead
+        SPARES.prepare(&command);
+        soon("the spare starts", || started(&log).len() == 2);
+        assert!(!alive(&started(&other_log)[0]), "replaced");
+        SPARES.kept().spare.as_mut().unwrap().process.child.kill().unwrap();
+        assert!(claude_answer(&SPARES.ask(&command, "hi", Duration::from_secs(10), false).ok().unwrap()).is_ok());
+        // the first to start fails, as if signed out then
+        let (command, log) = fake("signed-out", &format!(r#"if [ $(wc -l < '{}') = 1 ]; then echo '{{"type":"result","is_error":true,"result":"Not logged in"}}'; else {ANSWER}; fi"#, "LOG"));
+        let command: Vec<String> = command.iter().map(|c| c.replace("LOG", &log.display().to_string())).collect();
+        SPARES.prepare(&command);
+        soon("the spare starts", || started(&log).len() == 1);
+        assert!(claude_answer(&SPARES.ask(&command, "hi", Duration::from_secs(10), false).ok().unwrap()).is_ok());
+        assert_eq!(started(&log).len(), 2);
+        // too old
+        SPARES.prepare(&command);
+        soon("the spare starts", || started(&log).len() == 3);
+        SPARES.kept().spare.as_mut().unwrap().at -= SPARE_LIFE;
+        SPARES.prepare(&command);
+        soon("a new one starts", || started(&log).len() == 4);
+        assert!(!alive(&started(&log)[2]));
+        SPARES.rest();
+        for log in [&other_log, &log] {
+            let _ = std::fs::remove_dir_all(log.parent().unwrap());
+        }
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("subtle-fake-{}-bad", std::process::id())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn it_is_not_waited_for_past_its_time_nor_after_its_answer() {
+        let start = Instant::now();
+        assert!(matches!(run(&["/bin/sh", "-c", "sleep 20"], None, Duration::from_millis(200)), Err(Ran::TimedOut)));
+        static SPARES: Spares = Spares::new();
+        let (command, log) = fake("slow-end", &format!("{ANSWER}; exec sleep 3"));
+        assert!(SPARES.ask(&command, "hi", Duration::from_secs(10), false).is_ok());
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert!(matches!(run(&["/no/such/program"], None, Duration::from_secs(1)), Err(Ran::NotFound)));
+        let done = run(&["/bin/sh", "-c", "cat; echo no >&2; exit 3"], Some("text"), Duration::from_secs(5)).ok().unwrap();
+        assert_eq!((done.code, done.stdout.as_str(), done.stderr.trim()), (Some(3), "text", "no"));
+        let _ = std::fs::remove_dir_all(log.parent().unwrap());
     }
 }

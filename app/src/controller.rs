@@ -539,6 +539,7 @@ impl Controller {
     /// Start the language model, downloading it on first use.
     pub fn prepare_translator(&self) {
         if llm::running() {
+            llm::warm();
             return;
         }
         self.lock().translator = "loading".into();
@@ -712,6 +713,9 @@ impl Controller {
     /// downloaded first (that goes on in the background) or its last start failed: Retry
     /// in Settings tries again, not every dictation.
     pub fn prepare_llm(&self) {
+        if llm::remote().is_some() {
+            return llm::warm();
+        }
         {
             let s = self.lock();
             if !["idle", "loading", "ready"].contains(&s.translator.as_str()) || !llm::chosen() {

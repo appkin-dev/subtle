@@ -104,6 +104,14 @@ fn size(text: &str) -> usize {
     text.chars().map(|c| if c.width() == Some(2) { 3 } else { 1 }).sum()
 }
 
+/// "Sounds good.", "See you tomorrow!": nothing there to polish. The recognizer writes the
+/// capital and the full stop, clean() has taken the "um"s out, and a false start or a
+/// correction takes more words, or a pause, which is a mark inside ("three, no, four").
+fn brief(text: &str) -> bool {
+    let inside = text.trim_end_matches(|c: char| !c.is_alphanumeric());
+    text.split_whitespace().count() <= 3 && size(text) <= 30 && !inside.contains([',', '.', ';', ':', '?', '!', '…', '—', '–', '、', '。', '，', '？', '！'])
+}
+
 pub type Paste = Box<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 
 #[derive(Default)]
@@ -384,11 +392,14 @@ impl Dictation {
             return Ok((text.to_string(), None));
         }
         let style = settings.str("dictation_style").unwrap_or_else(|| "polish".into());
+        let custom = !settings.str("writing_instructions").unwrap_or_default().trim().is_empty();
+        if style == "polish" && !custom && !translating && brief(text) {
+            return Ok((text.to_string(), None));
+        }
         if style != "exact" || translating {
             self.start_llm(c, timings);
         }
         let mut problem = None;
-        let custom = !settings.str("writing_instructions").unwrap_or_default().trim().is_empty();
         if style != "exact" || (translating && custom) {
             self.step(c, "Polishing");
             let start = Instant::now();
@@ -488,6 +499,16 @@ mod tests {
         assert_eq!(summary(&timings, None), "recognize 0.03 s · polish 0.42 s · language model on the CPU");
         let timings = json!({"load": 1.234, "recognize": 0.5, "asr_device": "cpu", "llm_device": "cpu"});
         assert_eq!(summary(&timings, Some("not polished")), "load models 1.2 s · recognize 0.50 s · speech and language models on the CPU · not polished");
+    }
+
+    #[test]
+    fn a_few_words_need_no_polish() {
+        for text in ["Sounds good.", "See you tomorrow!", "Да", "Спасибо большое."] {
+            assert!(brief(text), "{text}");
+        }
+        for text in ["Three, no, four.", "Yes. No.", "See you at three.", "明日の会議は三時からです。よろしく", "Rechtsschutzversicherungsgesellschaften und so"] {
+            assert!(!brief(text), "{text}");
+        }
     }
 
     #[test]

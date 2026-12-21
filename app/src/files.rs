@@ -36,6 +36,9 @@ const JOIN_GAP: i64 = SAMPLE_RATE as i64 / 2;
 const PAD: i64 = SAMPLE_RATE as i64 / 5;
 /// audio added per diarization round
 const DIARIZE_STEP: usize = 15 * SAMPLE_RATE;
+/// The rest of the translations are given up when the language model neither answers nor
+/// refuses for this long: each request gives up well before.
+const STALL: Duration = Duration::from_secs(300);
 
 pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
@@ -287,6 +290,7 @@ pub fn transcribe_file(job: Job, emit: Emit) -> Result<(), String> {
             }),
             job.vocabulary.clone(),
             job.translator_ready.clone(),
+            true,
         )
     });
     let result = (|| {
@@ -295,9 +299,15 @@ pub fn transcribe_file(job: Job, emit: Emit) -> Result<(), String> {
     })();
     // whatever happened, save what was done
     if let Some(translator) = &translator {
-        emit("file", json!({"stage": "Finishing translation", "progress": 0.95}));
         translator.close();
-        translator.join(Duration::from_secs(300));
+        let left = translator.finish(STALL, &|done, of| {
+            if done < of {
+                emit("file", json!({"stage": format!("Translating {} of {of}", done + 1), "progress": 0.95 + 0.05 * done as f64 / of as f64}));
+            }
+        });
+        if left > 0 {
+            emit("error", json!({"message": format!("{left} lines are not translated: the language model stopped answering")}));
+        }
     }
     recorder.close();
     result
