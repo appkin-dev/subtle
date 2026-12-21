@@ -263,6 +263,8 @@ fn iso_local(text: &str) -> Option<String> {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().map(|d| format!("{}T00:00:00", d.format("%Y-%m-%d")))
 }
 
+/// Best first, unlike the window's search (store::search): Claude asks once for the few best
+/// sentences, in this process and on its own connection, so scoring them all holds up nobody.
 fn search(args: &Map<String, Value>) -> Result<String, BadInput> {
     let query = args.get("query").and_then(Value::as_str).map(str::trim).filter(|q| !q.is_empty());
     let Some(query) = query else { return Err(BadInput("query: give the words to find.".into())) };

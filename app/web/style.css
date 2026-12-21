@@ -117,6 +117,9 @@ option { background: var(--panel); }
 .feed::-webkit-scrollbar-thumb, .page::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 3px solid var(--bg); }
 .who { display: flex; align-items: center; gap: 8px; margin: 18px 0 6px; font-size: 12px; font-weight: 600; letter-spacing: .3px; }
 .entry { animation: in .25s ease-out; }  /* plays once, when a line is added */
+/* A whole transcript at once, up to thousands of lines: only those on the screen are laid out and
+   painted, the rest count as this high until they have been. */
+.feed.static .entry { animation: none; content-visibility: auto; contain-intrinsic-size: auto 64px; overflow-clip-margin: 4px; }
 .entry:first-child > .who { margin-top: 0; }
 .who i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .who .t { color: var(--faint); font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -233,6 +236,7 @@ option { background: var(--panel); }
 
 /* lists: history, dictation */
 .list { display: flex; flex-direction: column; gap: 8px; }
+.list > .btn { align-self: center; }
 .item { display: flex; gap: 14px; align-items: center; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 .item .when { min-width: 132px; }
 .item .when b { display: block; font-weight: 550; font-variant-numeric: tabular-nums; }
@@ -321,7 +325,7 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 3px; p
 .reply-option > div { flex: 1; min-width: 0; }
 .reply-option .dim { margin-top: 5px; font-size: 13px; }
 .reply-option button { flex: none; }
-.entry.flash { animation: flash 2s ease-out; border-radius: 8px; }
+.feed .entry.flash { animation: flash 2s ease-out; border-radius: 8px; }
 @keyframes flash { from { background: var(--accent-soft); } }
 
 .meeting-notes { display: flex; align-items: center; gap: 12px; margin: 12px 18px 0; padding: 11px 12px 11px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); animation: in .25s ease-out; }

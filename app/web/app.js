@@ -7,7 +7,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const S = {
   view: "meeting",
   settings: {}, status: {}, devices: {}, models: [], languages: { speech: {}, target: {} },
-  lines: [], partials: {}, sessions: [], dictation: [], downloads: {},
+  lines: [], partials: {}, sessions: [], moreSessions: false, dictation: [], downloads: {},
   file: { lines: [], name: "", stage: "", progress: 0, running: false },
   providers: [], llmTest: null, platform: "", error: "", folder: "",
   harnesses: [], found: null, looking: false,  // agent CLIs (subtle/harness.py); which are installed, once looked
@@ -307,7 +307,7 @@ const RENDER = {
         <div class="text">${esc(s.preview || "—")}</div>
         <div class="acts"><button class="btn small" data-open="${esc(s.path)}" title="Open folder"><svg><use href="#i-folder"/></svg></button>
         <button class="btn small danger" data-remove="${esc(s.path)}" title="Delete"><svg><use href="#i-trash"/></svg></button></div></div>`;
-    }).join("");
+    }).join("") + (S.moreSessions ? `<button class="btn" data-more>Show more</button>` : "");
   },
 
   dictation() {
@@ -422,7 +422,7 @@ const RENDER = {
       </div>
       <h2>History</h2><div class="group">
         ${row("Keep recordings", "Older recordings (meetings and files) beyond this are deleted after each new one.", select("keep_sessions", [[0, "All"], [5, "Last 5"], [10, "Last 10"], [20, "Last 20"], [50, "Last 50"]]))}
-        ${row("Keep dictations", "What you dictate, word for word and as typed, with its audio and timings, is kept on this computer. Claude’s access to meetings does not include it.", toggle("keep_dictations"))}
+        ${row("Keep dictations", "The last 1,000 dictations, word for word and as typed, with their audio and timings, are kept on this computer; older ones are deleted. Claude’s access to meetings does not include them.", toggle("keep_dictations"))}
       </div>
       <h2>Claude</h2><div class="group">
         ${row("Let Claude read meetings", "Claude Desktop and Claude Code can list, search and read your meetings and their notes, read-only, through Subtle’s MCP server. Recordings hidden from Claude stay out.", toggle("claude_access"))}
@@ -566,7 +566,7 @@ const ON = {
     S.partials = {};
     mark("status", "feed", "meetingNotes");
   },
-  sessions(e) { S.sessions = e.sessions; mark("history"); },
+  sessions() { listSessions(); },
   partial(e) { S.partials[e.stretch] = e.text; mark("feed"); },
   final(e) { delete S.partials[e.stretch]; mark("feed"); },
   sentence(e) {
@@ -635,11 +635,30 @@ async function load() {
   mark("replies");
   Object.assign(S, {
     settings: st.settings, status: st.status, devices: st.devices, models: st.models, languages: st.languages,
-    lines: st.lines, partials: st.partials, sessions: st.sessions, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, shortcuts: st.shortcuts, claude: st.claude,
+    lines: st.lines, partials: st.partials, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, shortcuts: st.shortcuts, claude: st.claude,
     suggestedTarget: st.suggested_target, gpu: st.gpu, legal: st.legal,
   });
-  mark("nav", "status", "toolbar", "feed", "models", "history", "dictation", "writing", "fileOptions", "files", "settings", "notice", "welcome");
+  mark("nav", "status", "toolbar", "feed", "models", "dictation", "writing", "fileOptions", "files", "settings", "notice", "welcome");
+  if (S.sessions.length > st.sessions.sessions.length) listSessions();  // connected again: more were shown
+  else gotSessions(st.sessions);
   if (S.settings.welcome_done === false) lookForHarnesses();  // the welcome offers those it finds
+}
+
+// History comes in pages. After a change it is asked for again as far down as it was shown,
+// so that hiding or deleting a recording leaves you where you were. One request at a time:
+// each starts from what the one before it brought.
+const SESSIONS_PAGE = 200;  // as the state's (controller.rs)
+let listing = Promise.resolve();
+function listSessions(more = false) {
+  listing = listing.then(attempt(async () => {
+    const last = more && S.sessions.at(-1);
+    if (last) gotSessions(await api("sessions", { before: [last.started, last.name] }), S.sessions);
+    else gotSessions(await api("sessions", { limit: Math.max(S.sessions.length, SESSIONS_PAGE) }));
+  }));
+}
+function gotSessions(page, above = []) {
+  S.sessions = [...above, ...page.sessions]; S.moreSessions = page.more;
+  mark("history");
 }
 
 // Which agent CLIs are installed: asked once (in WSL it may start WSL, seconds), again on "Look again".
@@ -660,7 +679,7 @@ $("#nav").addEventListener("click", (e) => {
   if (!b) return;
   S.view = b.dataset.view; mark("nav");
   if (S.view === "dictation") requestAnimationFrame(() => $("#dictation-try").focus());
-  if (S.view === "history") attempt(async () => { S.sessions = await api("sessions"); mark("history"); })();
+  if (S.view === "history") listSessions();
   if (S.view === "meeting") refreshDevices();
 });
 $("#record").addEventListener("click", attempt(async () => {
@@ -711,6 +730,7 @@ $("#history-list").addEventListener("click", attempt(async (e) => {
   const open = e.target.closest("[data-open]"), remove = e.target.closest("[data-remove]");
   const item = e.target.closest("[data-session]");
   if (item && !open && !remove) openSession(item.dataset.session);
+  if (e.target.closest("[data-more]")) listSessions(true);
   if (open) await api("open", { path: open.dataset.open });
   if (remove) {
     if (remove.dataset.sure) await api("delete_session", { path: remove.dataset.remove });
@@ -833,7 +853,6 @@ function started(id, long = false) {  // a session id is when it started: 2026-1
     ? { weekday: "short", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }
     : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
-const sessionName = (id) => S.sessions.find((s) => s.name === id)?.title || started(id);
 const speakerName = (n) => n == null || n === "" ? "" : n === "me" ? "Me" : /^\d+$/.test(n) ? `Speaker ${n}` : String(n);
 const duration = (s) => (s < 60 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`);
 const marked = (snippet) => esc(snippet).replace(/\x02/g, "<mark>").replace(/\x03/g, "</mark>");
@@ -844,7 +863,7 @@ RENDER.search = () => {
   $("#history-list").hidden = !!query;
   if (!query || !hits) return;
   box.innerHTML = hits.length ? hits.map((h) => `<button class="item link hit" data-session="${esc(h.session)}" data-sid="${h.sid}">
-      <div class="when"><b>${esc(sessionName(h.session))}</b><span>${clock(h.start_s)}${h.speaker ? " · " + esc(speakerName(h.speaker)) : ""}</span></div>
+      <div class="when"><b>${esc(h.title || started(h.session))}</b><span>${clock(h.start_s)}${h.speaker ? " · " + esc(speakerName(h.speaker)) : ""}</span></div>
       <div class="text">${marked(h.snippet)}</div></button>`).join("")
     : `<div class="empty">Nothing found for “${esc(query)}”.</div>`;
 };
@@ -874,18 +893,25 @@ const openSession = attempt(async (id, sid = null) => {
   if (sid != null) requestAnimationFrame(() => focusLine(sid));  // after the frame that draws it
 });
 
-function focusLine(id, smooth = false) {
+function focusLine(id) {
   const entry = sessionFeed.entries.get(id);
   if (!entry) return;
-  entry.el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+  land(entry.el);
   entry.el.classList.remove("flash");
   void entry.el.offsetWidth;  // restart the highlight
   entry.el.classList.add("flash");
 }
+// Lines not shown yet count with a guessed height (style.css), and those around `el` get their own
+// only once they are on the screen, in WebKit a frame or two later: go there again for a few frames.
+// A smooth scroll would stop beside the line.
+function land(el, frames = 12) {
+  el.scrollIntoView({ block: "center" });
+  if (frames) requestAnimationFrame(() => land(el, frames - 1));
+}
 function seek(at) {  // the last sentence that started by `at`
   const lines = S.session?.lines || [];
   const line = lines.findLast((l) => l.at <= at + 0.5) || lines[0];
-  if (line) focusLine(line.id, true);
+  if (line) focusLine(line.id);
 }
 
 RENDER.session = () => {
