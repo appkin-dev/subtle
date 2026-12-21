@@ -805,7 +805,7 @@ mod tests {
         let count = |path: &Path| old.0.read(path, |db| Ok(sessions_page(db, 9, None)?.len())).unwrap();
         assert_eq!(count(&old.path()), 1);
         assert_eq!(count(&new.path()), 0); // a new one, made with its tables by the first read
-        old.0.write(&old.path(), |_| Ok(())).unwrap(); // both on the old one again, for its Drop
+        assert_eq!(count(&old.path()), 1); // and both connections are off the new one, for its Drop
     }
 
     #[test]

@@ -220,11 +220,28 @@ pub fn write_swapped(file: &std::path::Path, text: &str) -> std::io::Result<()> 
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
+    /// A settings file of the test's own; its folder is deleted at the end.
+    struct Temp(PathBuf);
+
+    impl std::ops::Deref for Temp {
+        type Target = PathBuf;
+
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    fn temp(name: &str) -> Temp {
         let dir = std::env::temp_dir().join(format!("subtle-settings-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.join("settings.json")
+        Temp(dir.join("settings.json"))
     }
 
     #[test]
@@ -236,16 +253,16 @@ mod tests {
         changes.insert("unknown".into(), json!(1));
         let changed = s.update(&changes).unwrap();
         assert_eq!(changed.len(), 1);
-        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&*file).unwrap()).unwrap();
         assert_eq!(saved, json!({"tray": false, "welcome_done": false}));
-        assert!(!Settings::load_from(file).bool("tray"));
+        assert!(!Settings::load_from(file.clone()).bool("tray"));
     }
 
     #[test]
     fn a_file_from_before_the_welcome_keeps_what_it_had() {
         let file = temp("before");
-        std::fs::write(&file, r#"{"target_language": "de"}"#).unwrap();
-        let s = Settings::load_from(file);
+        std::fs::write(&*file, r#"{"target_language": "de"}"#).unwrap();
+        let s = Settings::load_from(file.clone());
         assert_eq!(s.str("target_language").as_deref(), Some("de"));
         assert_eq!(s.str("llm_provider").as_deref(), Some("local"));
         assert!(s.bool("welcome_done"));
@@ -258,15 +275,16 @@ mod tests {
     #[test]
     fn editor_choices_carry_over() {
         let file = temp("editor");
-        std::fs::write(&file, r#"{"welcome_done": true, "writing_style": "translate", "writing_target": "de"}"#).unwrap();
-        let s = Settings::load_from(file);
+        std::fs::write(&*file, r#"{"welcome_done": true, "writing_style": "translate", "writing_target": "de"}"#).unwrap();
+        let s = Settings::load_from(file.clone());
         assert_eq!(s.str("dictation_style").as_deref(), Some("exact"));
         assert_eq!(s.str("dictation_target").as_deref(), Some("de"));
     }
 
     #[test]
     fn languages_are_checked() {
-        let s = Settings::load_from(temp("checked"));
+        let file = temp("checked");
+        let s = Settings::load_from(file.clone());
         let mut changes = Map::new();
         changes.insert("reply_language".into(), json!("xx"));
         assert!(s.update(&changes).is_err());
