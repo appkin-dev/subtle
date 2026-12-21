@@ -374,7 +374,7 @@ const RENDER = {
         ${row("Write &amp; dictate", "Set the language, style and instructions for drafts and voice input.", '<button class="btn small" data-goto="dictation">Open editor</button>')}
       </div>
       <h2 id="replies-title">Meeting summary and replies</h2><div class="group">
-        ${row("Live summary", "Keep a short recap in Meeting as the conversation changes, even when nobody asks a question.",
+        ${row("Live summary", "Keep a short recap in Meeting as the conversation changes, even when nobody asks a question. On by itself with Gemma on a graphics card; on the processor it slows everything else down.",
           `<button class="toggle ${s.live_summary ? "on" : ""}" data-toggle="live_summary" role="switch" aria-label="Live summary" aria-checked="${s.live_summary}"></button>`)}
         ${row("Suggest replies", "Get two answers or ways to continue after you speak. Review open questions in saved notes. Nothing is sent to participants.",
           `<button class="toggle ${s.reply_enabled ? "on" : ""}" data-toggle="reply_enabled" role="switch" aria-label="Suggest replies" aria-checked="${s.reply_enabled}"></button>`)}
@@ -468,15 +468,16 @@ function llmRows(row, select, translator) {
       + test("Translates one sentence through it, timed: a line of a meeting takes about as long.");
   }
   const p = S.providers.find((x) => x.id === id) || { name: id, url: "", model: "" };
-  const saved = id in (s.llm_keys || {}), hint = s.llm_keys?.[id], model = s.llm_models?.[id] || p.model;
+  const saved = id in (s.llm_keys || {}), hint = s.llm_keys?.[id], model = s.llm_models?.[id] || (p.quick ? "" : p.model);
   const where = `It is kept in <code>api_keys.json</code> in Subtle’s data folder and sent only to ${p.url ? esc(p.name) : "that server"}.`;
   return runsOn
     + (p.url ? "" : row("Address", "The API’s base URL, the part before <code>/chat/completions</code>: <code>http://localhost:11434/v1</code> for Ollama.",
       `<span class="llm-field"><input type="text" id="llm-url" value="${esc(s.llm_url)}" placeholder="https://…/v1" spellcheck="false"></span>`))
     + row("API key", saved ? `Saved${hint ? `, ends in ${esc(hint)}` : ""}. ${where}` : `${p.url ? `Paste your ${esc(p.name)} key.` : "Paste the server’s key, if it needs one."} ${where}`,
       `<span class="llm-field"><input type="password" id="llm-key" placeholder="${saved ? "Replace the key" : "Paste the key"}" autocomplete="off" spellcheck="false">${saved ? `<button class="btn small danger" data-action="llm-forget">Remove</button>` : ""}</span>`)
-    + row("Model", p.model ? `${esc(p.name)}’s default is <code>${esc(p.model)}</code>. A smaller model translates sooner.` : "Test lists the models your key can use.",
-      `<span class="llm-field"><input type="text" id="llm-model" list="llm-models" value="${esc(model)}" placeholder="Model name" spellcheck="false"></span>
+    + row("Model", p.quick ? `By default <code>${esc(p.quick)}</code> for sentences and dictations, so that they come soon, and <code>${esc(p.model)}</code> for notes. A model you choose here does both.`
+      : p.model ? `${esc(p.name)}’s default is <code>${esc(p.model)}</code>. A smaller model translates sooner.` : "Test lists the models your key can use.",
+      `<span class="llm-field"><input type="text" id="llm-model" list="llm-models" value="${esc(model)}" placeholder="${p.quick ? "Both by default" : "Model name"}" spellcheck="false"></span>
        <datalist id="llm-models">${(t?.models || []).map((m) => `<option value="${esc(m)}">`).join("")}</datalist>`)
     + test("Lists the models your key can use and translates one sentence, timed.");
 }

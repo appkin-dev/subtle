@@ -24,8 +24,8 @@ use crate::store::Sentence;
 const VERSION: i64 = 1;
 pub const LISTS: [&str; 4] = ["decisions", "mine", "theirs", "questions"];
 /// A request all told: the instructions, what the parts before noted, the transcript and
-/// the answer. 12k of the server's 16k tokens, so live translation, which shares the
-/// server, has room. An API's models read far more at once: budget().
+/// the answer. 12k of the server's 16k tokens, so live translation and the live summary,
+/// which share the server, have room. An API's models read far more at once: budget().
 const REQUEST_TOKENS: usize = 12_000;
 const ANSWER_TOKENS: usize = 2000;
 /// the items of the parts before, at most
@@ -255,7 +255,7 @@ pub fn generate(sentences: &[Sentence], target: Option<&str>, include_requests: 
             .filter(|(_, f)| f["summary"].as_str().is_some_and(|s| !s.is_empty()))
             .map(|(n, f)| format!("Part {}: {}", n + 1, cut(f["summary"].as_str().unwrap_or(""), share)))
             .collect();
-        let options = Ask { max_tokens: COMBINE_TOKENS as u32, timeout: TIMEOUT, effort: Some("medium"), ..Default::default() };
+        let options = Ask { max_tokens: COMBINE_TOKENS as u32, timeout: TIMEOUT, effort: Some("medium"), notes: true, ..Default::default() };
         let answer = llm::complete(&combine, &user.join("\n\n"), &options).map_err(String::from)?;
         text(&Value::String(answer), 1500).unwrap_or_default()
     };
@@ -266,7 +266,7 @@ pub fn generate(sentences: &[Sentence], target: Option<&str>, include_requests: 
     for key in LISTS {
         notes.insert(key.into(), Value::Array(merge(found.iter().map(|f| f[key].as_array().cloned().unwrap_or_default()).collect())));
     }
-    notes.insert("model".into(), json!(llm::name()));
+    notes.insert("model".into(), json!(llm::name(true)));
     notes.insert("created".into(), json!(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()));
     Ok(Value::Object(notes))
 }
@@ -275,7 +275,7 @@ pub fn generate(sentences: &[Sentence], target: Option<&str>, include_requests: 
 /// invalid, and a warmer second try rarely runs as long.
 fn ask(system: &str, user: &str) -> Result<Map<String, Value>, String> {
     for temperature in [0.2, 0.6] {
-        let options = Ask { max_tokens: ANSWER_TOKENS as u32, temperature, timeout: TIMEOUT, schema: Some(&SCHEMA), effort: Some("medium") };
+        let options = Ask { max_tokens: ANSWER_TOKENS as u32, temperature, timeout: TIMEOUT, schema: Some(&SCHEMA), effort: Some("medium"), notes: true };
         let answer = llm::complete(system, user, &options).map_err(|e: LlmError| e.to_string())?;
         if let Some(raw) = parse(&answer) {
             return Ok(raw);

@@ -1,7 +1,7 @@
 //! A rolling meeting summary, private live drafts and review of saved notes.
 
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
@@ -13,8 +13,51 @@ use crate::notes;
 pub const CONTEXT: usize = 10;
 /// seconds to let a speaker finish, coalescing a burst of sentences
 pub const PAUSE: Duration = Duration::from_millis(900);
-/// also update during uninterrupted speech
+/// also update the summary during uninterrupted speech
 pub const MAX_WAIT: Duration = Duration::from_secs(5);
+/// Rest between two updates of the summary. A line changes little in it, and each update
+/// takes the model for seconds from translation and, on one graphics card, recognition.
+pub const SPACING: Duration = Duration::from_secs(20);
+/// the drafts and the summary
+const ANSWER_TOKENS: u32 = 700;
+/// The summary alone. Gemma stops by itself after 75-100 tokens, 160 in Hindi; an answer
+/// cut short is no JSON, and the round is lost.
+const SUMMARY_TOKENS: u32 = 300;
+
+/// The newest line of the call and what is still to be made of it.
+#[derive(Debug, Clone)]
+pub struct Turn {
+    pub session: String,
+    pub id: u64,
+    /// when it was said
+    pub said: Instant,
+    /// when the first line came that the summary has not seen; None: it has them all
+    pub unsummed: Option<Instant>,
+    /// no drafts were made for it yet
+    pub undrafted: bool,
+}
+
+/// What one request to the model is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Round {
+    pub summary: bool,
+    pub drafts: bool,
+}
+
+/// When the next round is due for `turn`, and what it makes if that is now. Drafts wait
+/// for a pause: those made while someone speaks are out of date before they are read. The
+/// summary does not, but it keeps SPACING from its `last` update. None: nothing is left.
+pub fn next(turn: &Turn, summarize: bool, suggest: bool, last: Option<Instant>, now: Instant) -> Option<(Instant, Round)> {
+    let pause = turn.said + PAUSE;
+    let summary = turn.unsummed.filter(|_| summarize).map(|first| {
+        let at = pause.min(first + MAX_WAIT);
+        last.map_or(at, |last| at.max(last + SPACING))
+    });
+    let drafts = (suggest && turn.undrafted).then_some(pause);
+    let at = summary.into_iter().chain(drafts).min()?;
+    let due = |t: Option<Instant>| t.is_some_and(|t| t <= now);
+    Some((at, Round { summary: due(summary), drafts: due(drafts) }))
+}
 
 fn object(fields: Vec<(&str, Value)>) -> Value {
     let names: Vec<Value> = fields.iter().map(|(n, _)| json!(n)).collect();
@@ -116,10 +159,11 @@ fn ask(lines: &[Line], read: &str, write: &str, summary: Option<&str>, previous:
         data.insert("next_speaker".into(), json!("Me"));
     }
     let options = Ask {
-        max_tokens: if live { 700 } else { 1800 },
+        max_tokens: if !live { 1800 } else if suggest { ANSWER_TOKENS } else { SUMMARY_TOKENS },
         temperature: 0.2,
         timeout: Duration::from_secs(if live { 30 } else { 120 }),
         schema: Some(schema),
+        notes: !live, // the review goes with the notes
         ..Default::default()
     };
     let answer = llm::complete(&parts.join("\n"), &Value::Object(data).to_string(), &options).map_err(String::from)?;
@@ -179,6 +223,7 @@ fn ask(lines: &[Line], read: &str, write: &str, summary: Option<&str>, previous:
     Ok(json!({"summary": recap, "requests": items, "read": read, "write": write, "follow_up": follow_up}))
 }
 
+/// One round for `lines`, the summary, drafts or both in one request.
 /// Keep the recap independent of whether the current turn calls for an answer.
 pub fn live(lines: &[Line], read: &str, write: &str, previous: &str, suggest: bool, summarize: bool) -> Result<Option<Value>, String> {
     if lines.is_empty() {
@@ -204,4 +249,73 @@ pub fn review(made: &Value, sentences: &[crate::store::Sentence], write: &str) -
     }
     let recent = &lines[lines.len().saturating_sub(CONTEXT)..];
     ask(recent, read, write, Some(made["summary"].as_str().unwrap_or("")), "", true, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SUMMARY: Round = Round { summary: true, drafts: false };
+    const DRAFTS: Round = Round { summary: false, drafts: true };
+    const BOTH: Round = Round { summary: true, drafts: true };
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// What is asked, and when, over a call whose lines come at `said`; each round takes `round`.
+    fn rounds(said: &[u64], summarize: bool, suggest: bool, round: u64) -> Vec<(u64, Round)> {
+        let start = Instant::now();
+        let (mut out, mut last, mut now, mut heard) = (Vec::new(), None, 0u64, 0usize);
+        let mut turn = Turn { session: String::new(), id: 0, said: start, unsummed: None, undrafted: false };
+        loop {
+            while heard < said.len() && said[heard] <= now {
+                turn.said = start + ms(said[heard]);
+                turn.unsummed.get_or_insert(turn.said);
+                turn.undrafted = true;
+                heard += 1;
+            }
+            let line = said.get(heard).copied();
+            match next(&turn, summarize, suggest, last, start + ms(now)) {
+                Some((at, what)) if at <= start + ms(now) => {
+                    out.push((now, what));
+                    if what.summary {
+                        turn.unsummed = None;
+                        last = Some(start + ms(now + round));
+                    }
+                    turn.undrafted &= !what.drafts;
+                    now += round;
+                }
+                wait => {
+                    let at = wait.map(|(at, _)| (at - start).as_millis() as u64);
+                    match line.into_iter().chain(at).min() {
+                        Some(t) => now = t,
+                        None => return out,
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_summary_rests_between_updates() {
+        // a line every 4 s for five minutes: one round a line before
+        let said: Vec<u64> = (0..75).map(|n| n * 4000).collect();
+        let made = rounds(&said, true, false, 3000);
+        assert!(made.iter().all(|(_, r)| *r == SUMMARY));
+        assert!(made.windows(2).all(|w| w[1].0 - w[0].0 >= 23_000), "{made:?}");
+        assert!((12..=14).contains(&made.len()), "{made:?}");
+        assert!(made.last().unwrap().0 > *said.last().unwrap(), "the last line is in it");
+    }
+
+    #[test]
+    fn drafts_wait_for_a_pause_and_for_nothing_else() {
+        // eight seconds of talk without one, then a question answered 2 s later
+        let said = [0, 800, 1600, 2400, 3200, 4000, 4800, 5600, 6400, 7200, 8000];
+        assert_eq!(rounds(&said, true, true, 1000), [(5000, SUMMARY), (8900, DRAFTS), (26_000, SUMMARY)]);
+        // the first pause asks for both in one request
+        assert_eq!(rounds(&[0], true, true, 1000), [(900, BOTH)]);
+        assert_eq!(rounds(&[0, 3000], false, true, 1000), [(900, DRAFTS), (3900, DRAFTS)]);
+        assert_eq!(rounds(&[0], false, false, 1000), []);
+    }
 }

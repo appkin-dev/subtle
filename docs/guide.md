@@ -264,13 +264,17 @@ translations**. The defaults are English for drafts and the transcript's
 translation language for reading, falling back to Russian when translation is off.
 
 - **Live summary** updates a short recap from the previous summary and up to
-  ten recent finished lines. It works even without a question. Subtle waits
-  briefly for a pause and also checks during continuous speech. The previous
+  ten recent finished lines. It works even without a question. The first one
+  comes at the first pause, or after five seconds of continuous speech; then
+  Subtle rests for 20 seconds after each update. The previous
   summary stays visible while the next update or final notes are being written.
+  With Gemma on the processor it is off until you turn it on: an update takes
+  many seconds there, and speech recognition needs the same processor.
 - **Suggest replies** offers two answers with translations when someone asks
   for your input. When your microphone is the last speaker, **Ways to continue**
   gives two possible next sentences in your own voice. Copy a draft or dismiss
-  both without losing the summary. Subtle never sends a reply on your behalf.
+  both without losing the summary. Drafts are made when the talk pauses, not
+  while someone is still speaking. Subtle never sends a reply on your behalf.
 - **After a call or file**, open **History** to see a summary and drafts for up
   to three requests that are still open. Click a time to see the original line.
   For an older recording or a new language, use **Review recording** or
@@ -278,7 +282,7 @@ translation language for reading, falling back to Russian when translation is of
   can be uncertain, especially in imported audio without a separate mic track.
 - **Privacy and cost.** Suggestions are off by default. The recap defaults to
   on with local Gemma or when suggestions are enabled. Both features share one
-  extra request per update. An API or CLI receives recent text and the previous
+  extra request when both are due. An API or CLI receives recent text and the previous
   recap, or the summary and open questions for review, even if transcript
   translation is off. Its usual charges or plan limits apply. Live drafts are
   temporary. After-call suggestions stay with the notes in Subtle, separate
@@ -367,9 +371,12 @@ neither downloaded nor loaded, and all of it works where Gemma does not
   `settings.json`, and is not passed to the window, which shows its last four
   characters only. The **Test** button checks the key, shows the models
   available and translates one sentence, timed.
-- **The default model** is `claude-opus-5-5` for Anthropic, `gpt-6.1-terra`
-  for OpenAI and `gemini-3.8-flash` for Gemini; for OpenRouter and your own
-  server you choose it. A smaller model translates faster. Short requests (a
+- **The default model** is `gpt-6.1-terra` for OpenAI and `gemini-3.8-flash`
+  for Gemini; for OpenRouter and your own server you choose it. Anthropic has
+  two: `claude-haiku-5-5` for translation, dictation, writing and the live
+  summary, where you wait for each answer, and `claude-opus-5-5` for notes and
+  the review of open questions. A model you choose yourself does everything. A
+  smaller model translates faster. Short requests (a
   sentence, a dictation) go with low reasoning effort, notes with the model's
   usual one.
 - **Notes** with a cloud provider read up to ~100k tokens at once, that is a
@@ -392,7 +399,7 @@ neither downloaded nor loaded, and all of it works where Gemma does not
 | Dictation | `Ctrl + Shift + Space`, hold (or "Toggle" mode); Esc cancels |
 | Translation of meetings / files / dictation | asked on the first start / same as meetings / English |
 | Reply suggestions / reply language | off / English |
-| Live summary | on with local Gemma or enabled suggestions |
+| Live summary | on with local Gemma or enabled suggestions; off with Gemma on the processor |
 | Vocabulary | terms for the final model (Zloud, AJI, names) |
 | Corrections | phrase replacement rules, added from your edits |
 | Writing and dictation style | Polished by default, Concise, Professional, Friendly or Word for word |
@@ -441,9 +448,12 @@ before and after guessing words and choosing threads (below):
 - Polishing mostly repeats what was said, so llama.cpp guesses the next words
   from the text of the request (n-gram speculative decoding): 20% faster on a
   graphics card, 30% on the processor.
-- On the processor the model writes with 8 threads, not on every core: beyond
-  that memory is the limit, and more threads (efficiency cores above all) only
-  slow it down.
+- On the processor the model writes with 8 threads at most, not on every core:
+  beyond that memory is the limit, and more threads (efficiency cores above all)
+  only slow it down. It leaves one core (two of eight and more) to speech
+  recognition, and its threads sleep while they wait instead of spinning.
+- The language model keeps no copies of earlier requests in memory (llama.cpp
+  would keep up to 8 GB of them): no request of Subtle's starts like another.
 - Intel integrated graphics run the language model slower than the processor,
   so without a graphics card (no adapter with 2 GB of memory of its own)
   Subtle starts it on the processor right away. On a laptop without a

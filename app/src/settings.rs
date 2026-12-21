@@ -128,6 +128,11 @@ impl Settings {
         self.get(key).as_bool().unwrap_or(false)
     }
 
+    /// The user set it: not a default, nor one worked out from other settings.
+    pub fn picked(&self, key: &str) -> bool {
+        !self.values.lock().unwrap().get(key).is_none_or(Value::is_null)
+    }
+
     /// A string setting; None for null (or anything else).
     pub fn str(&self, key: &str) -> Option<String> {
         self.get(key).as_str().map(str::to_string)
@@ -245,6 +250,9 @@ mod tests {
         assert_eq!(s.str("llm_provider").as_deref(), Some("local"));
         assert!(s.bool("welcome_done"));
         assert!(s.bool("live_summary"), "on with the local model");
+        assert!(!s.picked("live_summary"), "by itself");
+        s.update(&json!({"live_summary": true}).as_object().unwrap().clone()).unwrap();
+        assert!(s.picked("live_summary"));
     }
 
     #[test]
