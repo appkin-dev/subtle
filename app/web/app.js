@@ -284,7 +284,7 @@ const RENDER = {
       else if (m.role !== "final" || m.id === final) act = `<span class="dim">In use</span>`;
       else act = `<button class="btn small danger" data-delete="${esc(m.id)}"><svg><use href="#i-trash"/></svg>Delete</button>`;
       const pick = m.role === "final";
-      return `<div class="model ${pick ? "pickable" : ""} ${m.id === final ? "selected" : ""}" ${pick ? `data-pick="${esc(m.id)}"` : ""}>
+      return `<div class="model ${pick ? "pickable" : ""} ${m.id === final ? "selected" : ""}" data-model="${esc(m.id)}" ${pick ? `data-pick="${esc(m.id)}"` : ""}>
         <span class="${pick ? "radio" : ""}"></span>
         <div class="name"><b>${esc(m.name)}</b>${tags[m.id] ? `<span class="tag">${tags[m.id]}</span>` : ""}<div>${esc(m.about)}</div></div>
         ${grade(m.ru)}${grade(m.en)}${speed(m.speed)}<span class="size">${size(m.size)}</span><span class="act">${act}</span></div>`;
@@ -555,7 +555,9 @@ const ON = {
   download(e) {
     if (e.progress == null) delete S.downloads[e.id]; else S.downloads[e.id] = e.progress;
     if (e.error) toast(`Download failed: ${e.error}`, true);
-    mark("models", "status");
+    const bar = e.progress != null && $(`#model-list [data-model="${CSS.escape(e.id)}"] .mini-bar i`);
+    if (bar) bar.style.width = `${Math.round(e.progress * 100)}%`; else mark("models");
+    mark("status");
   },
   session(e) {
     if (e.started) { S.folder = ""; S.error = ""; } else S.folder = e.folder;

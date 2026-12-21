@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -159,6 +159,7 @@ pub fn ensure(spec: &Spec, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, Strin
 const ATTEMPTS: u32 = 6; // a dropped connection is resumed this many times before giving up...
 const RETRY_S: f64 = 2.0; // ...after a pause that doubles each time (2, 4, ... 32 s)
 const STALL: Duration = Duration::from_secs(30);
+const PROGRESS_EVERY: Duration = Duration::from_millis(100); // a chunk comes hundreds of times a second
 
 enum Failure {
     /// The server refuses it: no retry brings it back.
@@ -268,6 +269,7 @@ async fn resume(
     let total = if length > 0 { have + length } else { spec.size };
     let mut done = have;
     progress(done, total);
+    let mut told = Instant::now();
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -284,7 +286,10 @@ async fn resume(
         file.write_all(&chunk).map_err(|e| dropped(&e))?;
         digest.update(&chunk);
         done += chunk.len() as u64;
-        progress(done, total);
+        if done == total || told.elapsed() >= PROGRESS_EVERY {
+            told = Instant::now();
+            progress(done, total);
+        }
     }
     file.flush().map_err(|e| dropped(&e))?;
     if done != spec.size {
