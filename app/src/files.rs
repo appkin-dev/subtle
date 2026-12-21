@@ -37,6 +37,8 @@ const PAD: i64 = SAMPLE_RATE as i64 / 5;
 /// audio added per diarization round: half of what a round hears, so that speakers keep their
 /// numbers from one to the next, and all is heard only twice
 const DIARIZE_STEP: usize = 60 * SAMPLE_RATE;
+/// Stretches recognized at once: a graphics card takes them in one pass.
+const BATCH: usize = 4;
 /// The rest of the translations are given up when the language model neither answers nor
 /// refuses for this long: each request gives up well before.
 const STALL: Duration = Duration::from_secs(300);
@@ -344,22 +346,26 @@ fn transcribe_spans(
     };
     let model = job.models.get(Role::Final)?;
     let mut session = asr::session(&model, Share::Alone)?;
-    for (i, (a, b)) in spans.iter().enumerate() {
+    for (n, batch) in spans.chunks(BATCH).enumerate() {
+        let i = n * BATCH;
         emit("file", json!({"stage": format!("Transcribing {} of {}", i + 1, spans.len()), "progress": 0.1 + 0.75 * i as f64 / spans.len() as f64}));
-        let piece = &pcm[*a as usize..(*b as usize).min(pcm.len())];
-        let found = match asr::transcribe(&mut session, &model, piece, language, &job.vocabulary, *a, &job.preferred) {
-            Ok(found) => found,
-            Err(e) => {
-                // one bad stretch, not the whole file
-                emit("error", json!({"message": format!("{:.0}s: {e}", *a as f64 / SAMPLE_RATE as f64)}));
-                continue;
-            }
-        };
-        for s in found {
-            let text = clean(&s.text, s.lang.as_deref());
-            if !text.is_empty() {
-                for (text, lang, start, end) in joiner.add(&rules::apply(&text, &job.replacements), s.lang.as_deref(), s.start, s.end, None) {
-                    put(text, lang, start, end);
+        let stretches: Vec<(&[f32], i64)> = batch.iter().map(|(a, b)| (&pcm[*a as usize..(*b as usize).min(pcm.len())], *a)).collect();
+        let results = asr::transcribe_batch(&mut session, &model, &stretches, language, &job.vocabulary, &job.preferred);
+        for ((_, a), found) in stretches.iter().zip(results) {
+            let found = match found {
+                Ok(found) => found,
+                Err(e) => {
+                    // one bad stretch, not the whole file
+                    emit("error", json!({"message": format!("{:.0}s: {e}", *a as f64 / SAMPLE_RATE as f64)}));
+                    continue;
+                }
+            };
+            for s in found {
+                let text = clean(&s.text, s.lang.as_deref());
+                if !text.is_empty() {
+                    for (text, lang, start, end) in joiner.add(&rules::apply(&text, &job.replacements), s.lang.as_deref(), s.start, s.end, None) {
+                        put(text, lang, start, end);
+                    }
                 }
             }
         }

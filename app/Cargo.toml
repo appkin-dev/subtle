@@ -1,7 +1,7 @@
 [package]
 name = "subtle"
 description = "Subtle: live captions, translation, dictation and meeting notes, on your computer"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 publish = false
 license = "GPL-3.0-or-later"
@@ -47,7 +47,7 @@ num_cpus = "1"
 cpal = "0.18"
 # Every session and dictation, searchable (SQLite with FTS5, compiled in).
 rusqlite = { version = "0.37", features = ["bundled"] }
-fancy-regex = "0.16"
+fancy-regex = "0.21"
 regex = "1"
 sha2 = "0.10"
 hex = "0.4"
@@ -56,7 +56,7 @@ rand = "0.9"
 # Reading the audio of files (no FFmpeg needed for the common formats).
 symphonia = { version = "0.5", features = ["all"] }
 # llama.cpp's server arrives as a .zip (Windows) or a .tar.gz.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
 unicode-width = "0.2"
