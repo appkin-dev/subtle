@@ -132,8 +132,8 @@ Everything is in `%LOCALAPPDATA%\io.github.muspelheim.subtle` (until
 - `sessions\<date_time>\`: `audio.wav` (as recognition heard it),
   `transcript.md` (the export: time, speaker, language, original, translation)
   and `notes.md`;
-- `dictations\`: the audio of each dictation (the text and the step times are
-  in `subtle.db`; Claude does not see them);
+- `dictations\`: the audio of the last 1,000 dictations (the text and the step
+  times are in `subtle.db`; Claude does not see them);
 - `subtle.log`: errors and crashes. If the window did not open or the app
   closed by itself, the reason is here (for a crash in native code, the stacks
   of all threads).
@@ -299,7 +299,7 @@ translation language for reading, falling back to Russian when translation is of
   The notes are saved in `notes.md` beside the recording
   and can be redone with a button.
 - **History and search.** Search works in Russian and English, over the
-  original and the translation. A recording opens in the app: the notes on top, the text below.
+  original and the translation, and shows the latest sentences first. A recording opens in the app: the notes on top, the text below.
 - **Corrections.** Click a sentence to correct it; the translation updates,
   and Subtle offers a rule: "always replace *cloud code* → *Claude Code*".
   Rules match whole phrases, so a plain "cloud" is left alone. The list is in
@@ -416,7 +416,7 @@ neither downloaded nor loaded, and all of it works where Gemma does not
 | Writing and dictation style | Polished by default, Concise, Professional, Friendly or Word for word |
 | Dictation pill | on |
 | Hotkeys in full-screen apps | off: in a game, a full-screen video or a presentation the keys go to them |
-| Keep dictations | on: the text word for word and as pasted, the audio, the step times |
+| Keep dictations | on: the last 1,000: the text word for word and as pasted, the audio, the step times |
 | Language model | on this computer (Gemma 4 E4B); or an API with your own key, Claude Code or Codex |
 | Claude's access (MCP) | off |
 | Unloading models | after 5 minutes unused (they load only when needed) |
@@ -492,8 +492,9 @@ before and after guessing words and choosing threads (below):
   model went to the processor entirely. If only some of its layers fit in the
   graphics card, there is no mark, although the processor does most of the
   work.
-- The dictation history grows without limit: the audio takes ~2 MB a minute
-  of speech. "Keep recordings" does not touch it. **Write & dictate** has a
+- The dictation history keeps the last 1,000 dictations and deletes older
+  ones, text and audio, by itself: the audio takes ~2 MB a minute of speech.
+  "Keep recordings" does not touch it. **Write & dictate** has a
   button to clear it.
 - Headphones are better: with speakers the microphone hears the meeting a
   second time, and it reaches recognition twice (the echo is not taken for

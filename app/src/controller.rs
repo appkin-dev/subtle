@@ -41,6 +41,8 @@ const ANSWER_S: f64 = 300.0;
 const AUTO_NOTES_S: f64 = 60.0;
 /// transcript lines the UI can re-read after a reload
 const KEEP_LINES: usize = 400;
+/// History loads this many sessions at a time ("Show more" the next)
+const SESSIONS_PAGE: u64 = 200;
 
 pub const FEEDBACK: &str = "hello@appkin.dev";
 pub const SOURCE: &str = "https://github.com/appkin-dev/subtle";
@@ -306,6 +308,7 @@ impl Controller {
     pub fn boot(&self) {
         store::import_folders(&crate::paths::sessions_dir()); // folders recorded before the store; quick when none
         self.refresh_devices();
+        self.spawn("prune", |_| dictation::prune_history()); // the first time it can be years of them
         self.spawn("fetch", |c| c.fetch());
     }
 
@@ -1242,7 +1245,7 @@ impl Controller {
             "lines": lines,
             "reply": reply,
             "partials": partials,
-            "sessions": self.session_list(),
+            "sessions": self.sessions(None, None)?,
             "dictations": self.dictations()?,
             "update": update,
             "platform": platform(),
@@ -1504,17 +1507,21 @@ impl Controller {
         folder
     }
 
-    pub fn session_list(&self) -> Value {
-        let sessions = store::list_sessions(Some(200)).unwrap_or_default();
-        Value::Array(
-            sessions
-                .iter()
-                .map(|s| {
-                    json!({"name": s["id"], "path": s["folder"], "minutes": s["minutes"], "preview": s["preview"], "kind": s["kind"],
-                        "title": s["title"], "hidden": s["hidden"]})
-                })
-                .collect(),
-        )
+    /// A page of History, newest first: `limit` sessions, those before `before` (the start and
+    /// the name of the last one the window has), and whether there are more after them.
+    fn sessions(&self, limit: Option<u64>, before: Option<(&str, &str)>) -> ApiResult {
+        let limit = limit.unwrap_or(SESSIONS_PAGE).clamp(1, 1_000_000) as usize;
+        let mut sessions = store::list_sessions(limit as i64 + 1, before)?; // one more tells whether there are more
+        let more = sessions.len() > limit;
+        sessions.truncate(limit);
+        let rows: Vec<Value> = sessions
+            .iter()
+            .map(|s| {
+                json!({"name": s["id"], "started": s["started"], "path": s["folder"], "minutes": s["minutes"], "preview": s["preview"],
+                    "kind": s["kind"], "title": s["title"], "hidden": s["hidden"]})
+            })
+            .collect();
+        Ok(json!({"sessions": rows, "more": more}))
     }
 
     pub fn set_update(&self, state: Value) {
@@ -1619,7 +1626,7 @@ impl Controller {
     /// Hidden sessions stay out of Claude's reach (mcp.rs).
     pub fn api_set_hidden(&self, session: &str, hidden: bool) -> ApiResult {
         store::set_hidden(session, hidden)?;
-        self.emit("sessions", json!({"sessions": self.session_list()}));
+        self.emit("sessions", json!({}));
         Ok(json!({"hidden": hidden}))
     }
 
@@ -1646,20 +1653,20 @@ impl Controller {
             return Err("Only recordings can be deleted".into());
         }
         self.remove(&target.file_name().unwrap_or_default().to_string_lossy())?;
-        self.emit("sessions", json!({"sessions": self.session_list()}));
+        self.emit("sessions", json!({}));
         Ok(json!({}))
     }
 
+    /// After each session: the ones beyond keep_sessions go. "sessions" says that History
+    /// changed; the window asks for as much of it as it shows.
     fn apply_retention(&self) {
         let keep = self.settings.get("keep_sessions").as_u64().unwrap_or(0) as usize;
         if keep > 0 {
-            for old in store::list_sessions(None).unwrap_or_default().iter().skip(keep) {
-                if let Some(id) = old["id"].as_str() {
-                    let _ = self.remove(id); // a file in it is open: the next session retries
-                }
+            for old in store::sessions_beyond(keep).unwrap_or_default() {
+                let _ = self.remove(&old); // a file in it is open: the next session retries
             }
         }
-        self.emit("sessions", json!({"sessions": self.session_list()}));
+        self.emit("sessions", json!({}));
     }
 
     /// The folder first: if Windows keeps a file in it open, the session stays listed
@@ -2065,7 +2072,10 @@ impl Controller {
             "rewrite" => self.api_rewrite(&text("text")),
             "dictations" => self.dictations(),
             "clear_dictations" => self.api_clear_dictations(),
-            "sessions" => Ok(self.session_list()),
+            "sessions" => {
+                let before = args.get("before").and_then(|b| Some((b.get(0)?.as_str()?, b.get(1)?.as_str()?)));
+                self.sessions(args.get("limit").and_then(Value::as_u64), before)
+            }
             "search" => self.api_search(&text("query")),
             "session" => self.api_session(&text("session")),
             "set_hidden" => self.api_set_hidden(&text("session"), flag("hidden")),

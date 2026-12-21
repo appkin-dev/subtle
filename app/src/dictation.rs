@@ -9,7 +9,7 @@
 //! pill says why.
 //!
 //! Each dictation is timed step by step (`timings`, seconds): the pill and the Dictation
-//! page show where the wait went. Unless the user turns it off, each is kept (store.rs):
+//! page show where the wait went. Unless the user turns it off, the last KEPT are kept (store.rs):
 //! what was heard word for word, what was typed, the timings, and its audio
 //! (data_dir()/dictations), for the user to look back on.
 
@@ -90,6 +90,18 @@ pub fn seconds(s: f64) -> String {
 
 pub fn audio_dir() -> std::path::PathBuf {
     crate::paths::data_dir().join("dictations")
+}
+
+/// The dictations kept, the newest. At 60 a day of 8 s each it is over two weeks of them and
+/// about 250 MB of audio, where all of them would take 5 GB a year; the page shows the last 50.
+/// Settings and the guide name the number too.
+const KEPT: usize = 1000;
+
+/// Delete the dictations beyond KEPT, rows and audio. Trying again comes with the next one.
+pub fn prune_history() {
+    if let Err(e) = store::prune_dictations(&audio_dir(), KEPT) {
+        crate::logln!("Old dictations not deleted: {e}");
+    }
 }
 
 /// Forget every dictation kept: rows and audio.
@@ -504,7 +516,9 @@ impl Dictation {
                 result["target"].as_str(),
                 Some(&name),
                 &result["timings"],
-            )
+            )?;
+            prune_history();
+            Ok(())
         })();
         if let Err(e) = kept {
             // it was typed: losing the history entry is not worth more than a note
