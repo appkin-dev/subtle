@@ -47,7 +47,7 @@ num_cpus = "1"
 cpal = "0.18"
 # Every session and dictation, searchable (SQLite with FTS5, compiled in).
 rusqlite = { version = "0.37", features = ["bundled"] }
-fancy-regex = "0.16"
+fancy-regex = "0.21"
 regex = "1"
 sha2 = "0.10"
 hex = "0.4"
