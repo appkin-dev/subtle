@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use transcribe_cpp::{
     Backend, Feature, Model, ModelOptions, ParakeetStreamOptions, RunOptions, Session, SessionOptions, Stream, StreamExtension,
-    StreamOptions, TimestampKind, VadSession,
+    StreamOptions, TimestampKind, Transcript, VadSession,
 };
 
 use crate::catalog;
@@ -43,7 +43,11 @@ pub const PREROLL_S: f64 = 0.3;
 pub const SPEECH_LEVEL: f32 = 0.05;
 /// ...boosting quiet audio by up to +34 dB.
 pub const MAX_GAIN: f32 = 50.0;
-const ATT_RIGHT: i32 = 13;
+/// Encoder frames (80 ms) the live text waits to hear after a word: the model offers 13, 6,
+/// 3 and 0. Measured on eight sentences: 6 shows a word 0.18 s after it is said, 13 only
+/// after 0.34 s, at the same work a second; its words are wrong a little more often (15%
+/// to 10%), and the final pass writes them anew anyway. 3 and below miss every fifth.
+const ATT_RIGHT: i32 = 6;
 /// This much audio waiting to be recognized: recognition is behind, and goes without the
 /// live text...
 const BEHIND: usize = 5 * SAMPLE_RATE;
@@ -880,37 +884,99 @@ pub fn transcribe(
     start: i64,
     preferred: &[String],
 ) -> Result<Vec<Sentence>, String> {
-    let caps = model.capabilities().map_err(err)?;
-    let mut options = RunOptions { language: supported(lang, &caps.languages), ..Default::default() };
-    if !vocabulary.is_empty() && model.supports(Feature::Vocabulary) {
-        options.vocabulary = vocabulary.to_vec();
-    }
-    let timed = matches!(caps.max_timestamp_kind, TimestampKind::Word | TimestampKind::Token);
-    options.timestamps = if timed { TimestampKind::Word } else { TimestampKind::None };
-    // Whisper: 30 s at most
-    let limit = if caps.max_audio_ms > 0 { (caps.max_audio_ms as usize * 16).saturating_sub(SAMPLE_RATE) } else { pcm.len() };
-    let known: Vec<String> = preferred.iter().filter(|p| supported(Some(p), &caps.languages).is_some()).cloned().collect();
+    let offline = Offline::new(model, lang, vocabulary, preferred)?;
     let mut out = Vec::new();
-    let step = limit.max(SAMPLE_RATE);
-    let mut at = 0;
-    while at < pcm.len() {
-        let piece = &pcm[at..(at + limit).min(pcm.len())];
-        let mut result = session.run(piece, &options).map_err(err)?;
-        let mut spoken = result.language.clone().filter(|l| !l.is_empty()).or_else(|| lang.map(str::to_string));
-        if lang.is_none() && !known.is_empty() {
-            if let Some(heard) = spoken.clone().filter(|s| !languages::allowed(Some(s), preferred)) {
-                let near = languages::nearest(&heard, &known);
-                let again = RunOptions { language: supported(Some(&near), &caps.languages), ..options.clone() };
+    for (at, piece) in offline.pieces(pcm) {
+        let result = session.run(piece, &offline.options).map_err(err)?;
+        out.extend(offline.sentences(session, piece, start + at as i64, result)?);
+    }
+    Ok(out)
+}
+
+/// Several stretches at once, `(audio, start)`: on a graphics card one pass for all of
+/// them. One that fails is an error of its own; the others are not lost with it.
+pub fn transcribe_batch(
+    session: &mut Session,
+    model: &Model,
+    stretches: &[(&[f32], i64)],
+    lang: Option<&str>,
+    vocabulary: &[String],
+    preferred: &[String],
+) -> Vec<Result<Vec<Sentence>, String>> {
+    let offline = match Offline::new(model, lang, vocabulary, preferred) {
+        Ok(offline) => offline,
+        Err(e) => return stretches.iter().map(|_| Err(e.clone())).collect(),
+    };
+    // (stretch, start, audio) of each piece the model takes
+    let pieces: Vec<(usize, i64, &[f32])> = stretches
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (pcm, start))| offline.pieces(pcm).map(move |(at, piece)| (i, start + at as i64, piece)))
+        .collect();
+    let audio: Vec<&[f32]> = pieces.iter().map(|p| p.2).collect();
+    let results = match session.run_batch(&audio, &offline.options) {
+        Ok(results) => results,
+        Err(e) => return stretches.iter().map(|_| Err(err(&e))).collect(),
+    };
+    let mut out: Vec<Result<Vec<Sentence>, String>> = stretches.iter().map(|_| Ok(Vec::new())).collect();
+    for ((i, start, piece), result) in pieces.into_iter().zip(results) {
+        let found = result.map_err(err).and_then(|result| offline.sentences(session, piece, start, result));
+        match (&mut out[i], found) {
+            (Ok(all), Ok(found)) => all.extend(found),
+            (slot @ Ok(_), Err(e)) => *slot = Err(e),
+            (Err(_), _) => {}
+        }
+    }
+    out
+}
+
+/// How an offline model is asked, the same for each piece of a stretch.
+struct Offline<'a> {
+    options: RunOptions,
+    languages: Vec<String>,
+    /// Whisper: 30 s at most
+    limit: usize,
+    lang: Option<&'a str>,
+    preferred: &'a [String],
+    /// the preferred languages the model knows
+    known: Vec<String>,
+}
+
+impl<'a> Offline<'a> {
+    fn new(model: &Model, lang: Option<&'a str>, vocabulary: &[String], preferred: &'a [String]) -> Result<Self, String> {
+        let caps = model.capabilities().map_err(err)?;
+        let mut options = RunOptions { language: supported(lang, &caps.languages), ..Default::default() };
+        if !vocabulary.is_empty() && model.supports(Feature::Vocabulary) {
+            options.vocabulary = vocabulary.to_vec();
+        }
+        let timed = matches!(caps.max_timestamp_kind, TimestampKind::Word | TimestampKind::Token);
+        options.timestamps = if timed { TimestampKind::Word } else { TimestampKind::None };
+        let limit = if caps.max_audio_ms > 0 { (caps.max_audio_ms as usize * 16).saturating_sub(SAMPLE_RATE) } else { usize::MAX };
+        let known = preferred.iter().filter(|p| supported(Some(p), &caps.languages).is_some()).cloned().collect();
+        Ok(Offline { options, languages: caps.languages, limit, lang, preferred, known })
+    }
+
+    /// `pcm` in pieces the model can take, each with where it starts in it.
+    fn pieces<'p>(&self, pcm: &'p [f32]) -> impl Iterator<Item = (usize, &'p [f32])> + 'p {
+        let (limit, step) = (self.limit, self.limit.max(SAMPLE_RATE));
+        (0..pcm.len()).step_by(step).map(move |at| (at, &pcm[at..at.saturating_add(limit).min(pcm.len())]))
+    }
+
+    /// What the model heard in `piece`, which starts at `base`, as sentences: heard again
+    /// in the nearest preferred language when it detected another.
+    fn sentences(&self, session: &mut Session, piece: &[f32], base: i64, mut result: Transcript) -> Result<Vec<Sentence>, String> {
+        let mut spoken = result.language.clone().filter(|l| !l.is_empty()).or_else(|| self.lang.map(str::to_string));
+        if self.lang.is_none() && !self.known.is_empty() {
+            if let Some(heard) = spoken.clone().filter(|s| !languages::allowed(Some(s), self.preferred)) {
+                let near = languages::nearest(&heard, &self.known);
+                let again = RunOptions { language: supported(Some(&near), &self.languages), ..self.options.clone() };
                 result = session.run(piece, &again).map_err(err)?;
                 spoken = Some(near);
             }
         }
         let words: Vec<(String, i64, i64)> = result.words.iter().map(|w| (w.text.clone(), w.t0_ms * 16, w.t1_ms * 16)).collect();
-        let base = start + at as i64;
-        out.extend(segmenter::sentences(&result.text, &words, base, base + piece.len() as i64, spoken.as_deref()));
-        at += step;
+        Ok(segmenter::sentences(&result.text, &words, base, base + piece.len() as i64, spoken.as_deref()))
     }
-    Ok(out)
 }
 
 /// The model's own name for `lang`: the locale itself or its base code.
@@ -965,6 +1031,16 @@ mod tests {
         assert!(is_behind(BEHIND, false));
         assert!(is_behind(CAUGHT_UP, true));
         assert!(!is_behind(CAUGHT_UP - 1, true));
+    }
+
+    #[test]
+    fn a_stretch_goes_to_the_model_in_pieces_it_can_take() {
+        let offline = |limit| Offline { options: RunOptions::default(), languages: vec![], limit, lang: None, preferred: &[], known: vec![] };
+        let pcm = vec![0.0; 70 * SAMPLE_RATE];
+        let cut: Vec<(usize, usize)> = offline(30 * SAMPLE_RATE).pieces(&pcm).map(|(at, p)| (at / SAMPLE_RATE, p.len() / SAMPLE_RATE)).collect();
+        assert_eq!(cut, [(0, 30), (30, 30), (60, 10)]);
+        assert_eq!(offline(usize::MAX).pieces(&pcm).map(|(_, p)| p.len()).collect::<Vec<_>>(), [pcm.len()]);
+        assert_eq!(offline(usize::MAX).pieces(&[]).count(), 0);
     }
 
     #[test]
@@ -1037,3 +1113,5 @@ mod tests {
         assert_eq!(supported(None, &available), None);
     }
 }
+
+

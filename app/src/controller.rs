@@ -303,7 +303,10 @@ impl Controller {
 
     /// Background start-up: devices, models, then the translator.
     pub fn boot(&self) {
-        store::import_folders(&crate::paths::sessions_dir()); // folders recorded before the store; quick when none
+        // folders recorded before the store; quick when none. The page may have asked already.
+        if !store::import_folders(&crate::paths::sessions_dir()).is_empty() {
+            self.emit("sessions", json!({}));
+        }
         self.refresh_devices();
         self.spawn("prune", |_| dictation::prune_history()); // the first time it can be years of them
         self.spawn("fetch", |c| c.fetch());

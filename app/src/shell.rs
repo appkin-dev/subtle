@@ -154,7 +154,9 @@ pub fn run(hidden: bool, quit_running: bool) -> i32 {
     0
 }
 
-/// The core: settings, models, the page's server, hotkeys, the pill. Then the window.
+/// The core: settings, models, the page's server; then the window, whose WebView2 takes
+/// longest to start, while the rest comes up: hotkeys, the pill, the history, the devices
+/// (the page takes them as they come).
 fn start_core(app: &AppHandle, hidden: bool) -> Result<(), String> {
     let controller = Controller::new("auto");
     {
@@ -169,6 +171,18 @@ fn start_core(app: &AppHandle, hidden: bool) -> Result<(), String> {
         }));
     }
     let server = Server::start(controller.clone(), 0)?;
+    {
+        let handle = app.clone();
+        controller.listen(Box::new(move |event| match event["type"].as_str() {
+            Some("status") => on_status(&handle, event),
+            Some("settings") => on_settings(&handle, event),
+            _ => {}
+        }));
+    }
+    let shell = app.state::<Shell>();
+    *shell.settings.lock().unwrap() = controller.public_settings();
+    shell.recording.store(controller.status()["recording"].as_bool().unwrap_or(false), Ordering::SeqCst);
+    on_ready(app, &server.url, hidden)?;
     let hotkeys = Hotkeys::new(&controller);
     hotkeys.start();
     let overlay = Overlay::new(painter(app)); // dictation happens in other apps: the pill shows there
@@ -183,19 +197,11 @@ fn start_core(app: &AppHandle, hidden: bool) -> Result<(), String> {
                 overlay.on_event(event, controller.settings.bool("dictation_overlay"));
             }
         }));
-        let handle = app.clone();
-        controller.listen(Box::new(move |event| match event["type"].as_str() {
-            Some("status") => on_status(&handle, event),
-            Some("settings") => on_settings(&handle, event),
-            _ => {}
-        }));
     }
-    let shell = app.state::<Shell>();
-    *shell.settings.lock().unwrap() = controller.public_settings();
-    shell.recording.store(controller.status()["recording"].as_bool().unwrap_or(false), Ordering::SeqCst);
     *shell.core.lock().unwrap() = Some(Core { controller: controller.clone(), hotkeys, overlay });
     controller.boot();
-    on_ready(app, &server.url, hidden)
+    update::start(app); // it tells the core what it found
+    Ok(())
 }
 
 fn painter(app: &AppHandle) -> Box<dyn Painter> {
@@ -263,7 +269,6 @@ fn on_ready(app: &AppHandle, url: &str, hidden: bool) -> Result<(), String> {
     }
     sync_tray(app);
     sync_autostart(app);
-    update::start(app);
     Ok(())
 }
 

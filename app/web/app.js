@@ -344,7 +344,10 @@ const RENDER = {
     $("#file-bar").style.width = Math.round((f.progress || 0) * 100) + "%";
     $("#pick-file").disabled = f.running;
     $("#file-review").hidden = f.running || !f.lines.length;
-    fileFeed.sync(f.lines);
+  },
+
+  fileLines() {  // apart from files(): a progress event must not go through every line again
+    fileFeed.sync(S.file.lines);
   },
 
   settings() {
@@ -578,15 +581,15 @@ const ON = {
     S.lines.push(e); if (S.lines.length > 400) S.lines.shift(); mark("feed");
   },
   translation(e) {
-    const ln = S.lines.find((l) => l.id === e.id) || S.file.lines.find((l) => l.id === e.id);
+    const [ln, part] = lineOf(e.id);
     if (ln) ln.translation = e.text;
     if (e.error) S.error = "Translation failed: " + e.error;
-    mark("feed", "files", "status");
+    mark(part, "status");
   },
   speaker(e) {
-    const ln = S.lines.find((l) => l.id === e.id) || S.file.lines.find((l) => l.id === e.id);
+    const [ln, part] = lineOf(e.id);
     if (ln) ln.speaker = e.speaker;
-    mark("feed", "files");
+    mark(part);
   },
   edited(e) {  // a corrected line (Feed.save), wherever else it is shown
     for (const ln of [...S.lines, ...S.file.lines]) {
@@ -594,7 +597,7 @@ const ON = {
     }
     const open = S.session?.id === e.session && S.session.lines.find((l) => l.id === e.id);  // the session view's
     if (open) Object.assign(open, { text: e.text, translation: e.translation });
-    mark("feed", "files", "session");
+    mark("feed", "fileLines", "session");
   },
   error(e) { S.error = e.message; toast(e.message, true); mark("status"); },
   call_over(e) { if (e.stopped) toast("Recording stopped: nobody else was heard for a while"); },
@@ -613,14 +616,22 @@ const ON = {
     mark("dictation", "notice");
   },
   file(e) {
-    if (e.started) S.file = { lines: [], name: e.name, stage: "Starting…", progress: 0, running: true };
+    if (e.started) { S.file = { lines: [], name: e.name, stage: "Starting…", progress: 0, running: true }; mark("fileLines"); }
     if (e.stage) S.file.stage = e.stage;
     if (e.progress != null) S.file.progress = e.progress;
-    if (e.line) S.file.lines.push(e.line);
+    if (e.line) { S.file.lines.push(e.line); mark("fileLines"); }
     if (e.done) { S.file.running = false; S.file.stage = e.error ? "Failed: " + e.error : "Done — saved to History"; }
     mark("files");
   },
 };
+
+/** A line on show, of the meeting or of the file, and the part that draws it. */
+function lineOf(id) {
+  const meeting = S.lines.find((l) => l.id === id);
+  if (meeting) return [meeting, "feed"];
+  const file = S.file.lines.find((l) => l.id === id);
+  return file ? [file, "fileLines"] : [null, null];
+}
 
 // Events that arrive while the state snapshot loads are held, then replayed on top of it.
 let held = null;
@@ -641,7 +652,7 @@ async function load() {
     lines: st.lines, partials: st.partials, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, shortcuts: st.shortcuts, claude: st.claude,
     suggestedTarget: st.suggested_target, gpu: st.gpu, legal: st.legal,
   });
-  mark("nav", "status", "toolbar", "feed", "models", "dictation", "writing", "fileOptions", "files", "settings", "notice", "welcome");
+  mark("nav", "status", "toolbar", "feed", "models", "dictation", "writing", "fileOptions", "files", "fileLines", "settings", "notice", "welcome");
   if (S.sessions.length > st.sessions.sessions.length) listSessions();  // connected again: more were shown
   else gotSessions(st.sessions);
   if (S.settings.welcome_done === false) lookForHarnesses();  // the welcome offers those it finds
