@@ -232,7 +232,8 @@ const RENDER = {
       : S.status.translator === "ready" ? (S.status.translator_cpu ? ["busy", "Translator on CPU, slower"] : ["ok", "Translator ready"])
       : S.status.translator === "loading" ? ["busy", "Translator loading…"]
       : S.status.translator === "idle" ? ["", "Translator unloaded"] : ["bad", "Translator offline"];
-    $("#side-status").innerHTML = [models, tr].map(([c, t]) => `<span class="chip ${c}">${esc(t)}</span>`).join("");
+    const behind = st.behind && ["bad", "Recognition is behind"];
+    $("#side-status").innerHTML = [models, behind, tr].filter(Boolean).map(([c, t]) => `<span class="chip ${c}">${esc(t)}</span>`).join("");
     const rec = $("#record");
     rec.classList.toggle("on", !!st.recording);
     rec.querySelector(".label").textContent = st.stopping ? "Stopping…" : st.recording ? "Stop" : "Start";
@@ -241,7 +242,8 @@ const RENDER = {
     ["#meeting-device", "#mic-device", "#target-language"].forEach((s) => ($(s).disabled = !!st.recording));
     const final = S.models.find((m) => m.id === S.settings.final_model);
     const features = [S.settings.live_summary && "Summary", S.settings.reply_enabled && "Replies"].filter(Boolean);
-    const bits = [`<button id="reply-settings" title="Meeting settings">${features.join(" + ") || "Summary and replies off"}</button>`];
+    const bits = st.behind ? [`<span class="err">Recognition is behind: live text returns once it catches up</span>`] : [];
+    bits.push(`<button id="reply-settings" title="Meeting settings">${features.join(" + ") || "Summary and replies off"}</button>`);
     if (final) bits.push(`<span>Final pass: ${esc(final.name)}</span>`);
     if (st.llm && S.settings.target_language) bits.push(`<span>Translator: ${esc(st.llm)}</span>`);
     if (S.folder) bits.push(`<span>Saved to ${esc(S.folder)}</span>`);

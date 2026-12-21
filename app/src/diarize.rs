@@ -1,8 +1,8 @@
 //! Who said each sentence: Streaming Sortformer over a sliding window of recent audio.
 //!
 //! transcribe.cpp diarizes a whole buffer per call and numbers speakers in order
-//! of appearance within it. Every few seconds the last two minutes are diarized,
-//! so each round costs the same however long the meeting runs. A round's labels
+//! of appearance within it. Every few seconds (less often where a round takes long) the
+//! last two minutes are diarized, so each round costs the same however long the meeting runs. A round's labels
 //! become meeting-wide speaker numbers by how they overlap the previous round's
 //! (consecutive windows share almost all their audio). Voice samples of known
 //! speakers not talking in the window are diarized in front of it, so someone
@@ -11,17 +11,24 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use transcribe_cpp::{DiarizeExtension, DiarizeOptions, DiarizeSession, Model, SortformerDiarizeOptions, SortformerPreset};
+use transcribe_cpp::{
+    DiarizeExtension, DiarizeOptions, DiarizeSession, DiarizeSessionOptions, Model, SortformerDiarizeOptions, SortformerPreset,
+};
 
-use crate::asr::SAMPLE_RATE;
+use crate::asr::{threads, Share, SAMPLE_RATE};
 
 const SR: i64 = SAMPLE_RATE as i64;
 /// recent audio diarized each round
 const WINDOW: usize = 120 * SAMPLE_RATE;
-/// pause between rounds
+/// pause between rounds...
 const STEP: Duration = Duration::from_secs(5);
+/// ...at least this many times as long as the last round took: on a slow machine the
+/// processor is for recognition...
+const REST: u32 = 4;
+/// ...but never so long that sentences leave the window unlabelled
+const MAX_PAUSE: Duration = Duration::from_secs(60);
 /// a sentence is labelled once it ended this long before the audio end
 const SETTLE: i64 = SR;
 /// later rounds may still correct labels this recent
@@ -83,6 +90,8 @@ pub struct Diarizer {
     model: ModelFn,
     on_speaker: Box<dyn Fn(i64, i64) + Send + Sync>,
     on_error: Box<dyn Fn(&str) + Send + Sync>,
+    /// recognition does not keep up: rounds wait for it
+    behind: Box<dyn Fn() -> bool + Send + Sync>,
     fed: Mutex<Fed>,
     rounds: Mutex<Rounds>,
     stopping: (Mutex<bool>, Condvar),
@@ -95,12 +104,30 @@ pub fn options() -> DiarizeOptions {
     options
 }
 
+/// A session of the speaker model with its share of the threads, and how many speakers it tells apart.
+pub fn session(model: &Model, share: Share) -> Result<(DiarizeSession, i64), String> {
+    let mut options = DiarizeSessionOptions::default();
+    options.n_threads = threads(model, share);
+    let session = model.diarize_session_with(&options).map_err(|e| e.to_string())?;
+    Ok((session, model.diarize_info().map(|i| i.max_speakers as i64).unwrap_or(4)))
+}
+
+fn pause_after(round: Duration) -> Duration {
+    (round * REST).clamp(STEP, MAX_PAUSE)
+}
+
 impl Diarizer {
-    pub fn new(model: ModelFn, on_speaker: Box<dyn Fn(i64, i64) + Send + Sync>, on_error: Box<dyn Fn(&str) + Send + Sync>) -> Arc<Diarizer> {
+    pub fn new(
+        model: ModelFn,
+        on_speaker: Box<dyn Fn(i64, i64) + Send + Sync>,
+        on_error: Box<dyn Fn(&str) + Send + Sync>,
+        behind: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> Arc<Diarizer> {
         Arc::new(Diarizer {
             model,
             on_speaker,
             on_error,
+            behind,
             fed: Mutex::default(),
             rounds: Mutex::default(),
             stopping: (Mutex::new(false), Condvar::new()),
@@ -138,8 +165,8 @@ impl Diarizer {
         self.stopping.1.notify_all();
         let thread = self.thread.lock().unwrap().take();
         if let Some(thread) = thread {
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            while !thread.is_finished() && std::time::Instant::now() < deadline {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !thread.is_finished() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
             if thread.is_finished() {
@@ -150,21 +177,35 @@ impl Diarizer {
 
     fn run(&self) {
         let result = (|| -> Result<(), String> {
-            let model = (self.model)()?;
-            let mut session = model.diarize_session().map_err(|e| e.to_string())?;
-            let max = model.diarize_info().map(|i| i.max_speakers as i64).unwrap_or(4);
+            let mut loaded: Option<(DiarizeSession, i64)> = None;
+            let mut pause = STEP;
+            let mut last = Instant::now();
             loop {
                 let stop = {
                     let guard = self.stopping.0.lock().unwrap();
-                    let (guard, _) = self.stopping.1.wait_timeout_while(guard, STEP, |s| !*s).unwrap();
+                    let (guard, _) = self.stopping.1.wait_timeout_while(guard, pause, |s| !*s).unwrap();
                     *guard
                 };
-                if stop {
-                    break;
+                let waits = !stop && (self.behind)() && last.elapsed() < MAX_PAUSE;
+                if waits || self.fed.lock().unwrap().sentences.is_empty() {
+                    if stop {
+                        return Ok(());
+                    }
+                    pause = STEP;
+                    continue;
                 }
-                self.step(&mut session, max, false)?;
+                if loaded.is_none() {
+                    // only now that there is something to label: the recognizer's models load first
+                    loaded = Some(session(&(self.model)()?, Share::Diar)?);
+                }
+                let (session, max) = loaded.as_mut().expect("just loaded");
+                last = Instant::now();
+                self.step(session, *max, stop)?;
+                if stop {
+                    return Ok(());
+                }
+                pause = pause_after(last.elapsed());
             }
-            self.step(&mut session, max, true)
         })();
         if let Err(e) = result {
             (self.on_error)(&format!("diarization: {e}"));
@@ -359,6 +400,13 @@ mod tests {
         let number = matched(&turns, &local, &[], &[]);
         assert_eq!(number.get(&0), Some(&1));
         assert_eq!(number.get(&1), Some(&2));
+    }
+
+    #[test]
+    fn a_slow_round_is_followed_by_a_longer_pause() {
+        assert_eq!(pause_after(Duration::from_millis(300)), STEP);
+        assert_eq!(pause_after(Duration::from_secs(3)), Duration::from_secs(12));
+        assert_eq!(pause_after(Duration::from_secs(40)), MAX_PAUSE);
     }
 
     #[test]

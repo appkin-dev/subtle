@@ -283,6 +283,7 @@ fn run_file(args: &Args) -> i32 {
                 }
                 println!("{stamp}   #{id} was said by speaker {who}");
             }
+            pipeline::Event::Behind(behind) => println!("{stamp}   recognition {}", if behind { "is behind" } else { "has caught up" }),
             pipeline::Event::Error(message) => println!("{stamp}  ERROR {message}"),
             _ => {}
         }

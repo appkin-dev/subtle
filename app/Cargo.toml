@@ -42,6 +42,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 log = "0.4"
 # Speech recognition, voice activity and speakers (transcribe.cpp, ggml), linked in.
 transcribe-cpp = { version = "0.6.0", default-features = false }
+num_cpus = "1"
 # Sound: microphones, and on Windows what the speakers play (WASAPI loopback).
 cpal = "0.18"
 # Every session and dictation, searchable (SQLite with FTS5, compiled in).

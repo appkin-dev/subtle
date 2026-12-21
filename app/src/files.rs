@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::asr::{self, Models, Role, SAMPLE_RATE, SPEECH_LEVEL};
+use crate::asr::{self, Models, Role, Share, SAMPLE_RATE, SPEECH_LEVEL};
 use crate::audio::Downmixer;
 use crate::cleanup::clean;
-use crate::diarize::Diarizer;
+use crate::diarize::{self, Diarizer};
 use crate::pipeline::{next_id, JOIN_PAUSE};
 use crate::record::Recorder;
 use crate::rules::{self, Rule};
@@ -34,8 +34,9 @@ const MAX_STRETCH: i64 = 20 * SAMPLE_RATE as i64;
 const JOIN_GAP: i64 = SAMPLE_RATE as i64 / 2;
 /// each stretch starts and ends 0.2 s outside its speech
 const PAD: i64 = SAMPLE_RATE as i64 / 5;
-/// audio added per diarization round
-const DIARIZE_STEP: usize = 15 * SAMPLE_RATE;
+/// audio added per diarization round: half of what a round hears, so that speakers keep their
+/// numbers from one to the next, and all is heard only twice
+const DIARIZE_STEP: usize = 60 * SAMPLE_RATE;
 /// The rest of the translations are given up when the language model neither answers nor
 /// refuses for this long: each request gives up well before.
 const STALL: Duration = Duration::from_secs(300);
@@ -295,7 +296,7 @@ pub fn transcribe_file(job: Job, emit: Emit) -> Result<(), String> {
     });
     let result = (|| {
         let lines = transcribe_spans(&pcm, &spans, &job, language.as_deref(), translator.as_ref(), &recorder, &emit)?;
-        diarize(&pcm, &lines, &job.models, &recorder, &emit)
+        find_speakers(&pcm, &lines, &job.models, &recorder, &emit)
     })();
     // whatever happened, save what was done
     if let Some(translator) = &translator {
@@ -342,7 +343,7 @@ fn transcribe_spans(
         }
     };
     let model = job.models.get(Role::Final)?;
-    let mut session = model.session().map_err(|e| e.to_string())?;
+    let mut session = asr::session(&model, Share::Alone)?;
     for (i, (a, b)) in spans.iter().enumerate() {
         emit("file", json!({"stage": format!("Transcribing {} of {}", i + 1, spans.len()), "progress": 0.1 + 0.75 * i as f64 / spans.len() as f64}));
         let piece = &pcm[*a as usize..(*b as usize).min(pcm.len())];
@@ -369,7 +370,7 @@ fn transcribe_spans(
     Ok(lines)
 }
 
-fn diarize(pcm: &[f32], lines: &[(i64, i64, i64)], models: &Arc<Models>, recorder: &Arc<Recorder>, emit: &Emit) -> Result<(), String> {
+fn find_speakers(pcm: &[f32], lines: &[(i64, i64, i64)], models: &Arc<Models>, recorder: &Arc<Recorder>, emit: &Emit) -> Result<(), String> {
     emit("file", json!({"stage": "Finding speakers", "progress": 0.85}));
     let (r, e1, e2) = (recorder.clone(), emit.clone(), emit.clone());
     let m = models.clone();
@@ -383,10 +384,10 @@ fn diarize(pcm: &[f32], lines: &[(i64, i64, i64)], models: &Arc<Models>, recorde
             e1("speaker", json!({"id": id, "speaker": number}));
         }),
         Box::new(move |message| e2("error", json!({"message": message}))),
+        Box::new(|| false),
     );
     let model = models.get(Role::Diar)?;
-    let max = model.diarize_info().map(|i| i.max_speakers as i64).unwrap_or(4);
-    let mut session = model.diarize_session().map_err(|e| e.to_string())?;
+    let (mut session, max) = diarize::session(&model, Share::Alone)?;
     let mut added = 0;
     let mut at = 0;
     while at < pcm.len() {
