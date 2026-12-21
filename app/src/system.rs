@@ -29,6 +29,12 @@ pub fn no_window(command: &mut Command) {
     let _ = command;
 }
 
+/// Processor cores this program may use, a core's second thread not counted: arithmetic
+/// gains nothing from it.
+pub fn cores() -> usize {
+    num_cpus::get_physical().min(std::thread::available_parallelism().map_or(usize::MAX, |n| n.get())).max(1)
+}
+
 /// Open a file, a folder or a mailto:/https: address in the user's own app for it.
 pub fn open_path(target: &str) -> Result<(), String> {
     #[cfg(windows)]

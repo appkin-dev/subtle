@@ -209,7 +209,8 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
   sentence is yours ("Me") if it is clearly louder on the microphone than in
   the meeting audio (+10 dB). Echo from speakers and a muted microphone are
   not taken for you. Speakers are looked for in the meeting audio only.
-- **Speakers.** Streaming Sortformer labels the last 2 minutes every 5 s.
+- **Speakers.** Streaming Sortformer labels the last 2 minutes every 5 s, less
+  often where that takes the computer long (at most a minute apart).
   Numbers carry over between rounds by overlap, and the voices of people who
   have been quiet for a while are matched by samples. In tests the labels
   agree with those of the whole recording 95–100% of the time, and a speaker
@@ -430,8 +431,13 @@ before and after guessing words and choosing threads (below):
   speech model (~0.6 s, ~0.8 GB) and, for polishing, the language model
   (~3.4 s, ~3 GB): loading starts when the key is pressed, while you speak. A
   meeting starts at once on Start: the audio is recorded while the models
-  load and recognized right after. The live-text and speaker models unload as
-  soon as the meeting ends.
+  load and recognized right after. The speaker model unloads as soon as the
+  meeting ends, the live-text one with the rest, so meetings in a row do not
+  read it again.
+- Without a graphics card the live text, the final pass and the speakers share
+  the processor's cores. If recognition still falls 5 s behind the meeting,
+  Subtle says so and goes without the live text until it has caught up; the
+  final text and the recording miss nothing.
 - The language model (a 5.2 GB file, ~3 GB in graphics memory) and speech
   recognition (~1.6 GB) fit in 12 GB together. If other programs have taken
   the graphics memory (a game, a browser, the Windows desktop after a game),

@@ -7,15 +7,15 @@
 //! translated, diarized and saved.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use transcribe_cpp::{
-    Backend, Feature, Model, ModelOptions, ParakeetStreamOptions, RunOptions, Session, StreamExtension, StreamOptions,
-    TimestampKind, VadSession,
+    Backend, Feature, Model, ModelOptions, ParakeetStreamOptions, RunOptions, Session, SessionOptions, Stream, StreamExtension,
+    StreamOptions, TimestampKind, VadSession,
 };
 
 use crate::catalog;
@@ -44,6 +44,15 @@ pub const SPEECH_LEVEL: f32 = 0.05;
 /// ...boosting quiet audio by up to +34 dB.
 pub const MAX_GAIN: f32 = 50.0;
 const ATT_RIGHT: i32 = 13;
+/// This much audio waiting to be recognized: recognition is behind, and goes without the
+/// live text...
+const BEHIND: usize = 5 * SAMPLE_RATE;
+/// ...until less than this waits.
+const CAUGHT_UP: usize = SAMPLE_RATE;
+/// Once stopped, what is still waiting is recognized for this long; the rest is only recorded.
+const FINISH_WITHIN: Duration = Duration::from_secs(60);
+/// The recognizer hands the rest over within this, unless it is stuck, or its model still loads.
+const HAND_OVER_WITHIN: Duration = Duration::from_secs(5);
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -67,6 +76,44 @@ pub fn pretty_backend(name: &str) -> String {
         "rocm" | "hip" => "ROCm".into(),
         _ => name.to_string(),
     }
+}
+
+/// What a speech session has beside it: its share of the processor.
+#[derive(Debug, Clone, Copy)]
+pub enum Share {
+    /// a meeting's live text...
+    Live,
+    /// ...its final pass...
+    Final,
+    /// ...and its speakers, all three at once
+    Diar,
+    /// nothing else: a dictation, a file
+    Alone,
+}
+
+/// Threads for a session of `model`. The library's own choice, 8 for each, has a meeting's
+/// sessions waiting for each other's cores.
+pub fn threads(model: &Model, share: Share) -> i32 {
+    threads_on(&model.backend(), crate::system::cores(), share)
+}
+
+fn threads_on(backend: &str, cores: usize, share: Share) -> i32 {
+    let cpu = backend.to_lowercase().starts_with("cpu");
+    let n = match share {
+        Share::Live if cpu => cores / 3,
+        Share::Final if cpu => cores / 2,
+        Share::Alone if cpu => cores,
+        Share::Live | Share::Diar => 2, // on the GPU only the sound's features and the decoder are left to them
+        Share::Final | Share::Alone => 4,
+    };
+    n.min(cores).clamp(1, 8) as i32 // past 8 it only gets slower
+}
+
+/// A session of `model` with its share of the threads.
+pub fn session(model: &Model, share: Share) -> Result<Session, String> {
+    let mut options = SessionOptions::default();
+    options.n_threads = threads(model, share);
+    model.session_with(&options).map_err(err)
 }
 
 /// The models, each loaded the first time something uses it: a dictation only
@@ -124,11 +171,12 @@ impl Models {
         self.pending.lock().unwrap().push(spec.name.clone());
         (self.on_change)();
         let result = (|| {
+            // before the lock: a download must not hold up the models that are here
+            let file = catalog::ensure(spec, &|_, _| {})?;
             let _one = self.load_lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(model) = self.models.lock().unwrap().get(&role) {
                 return Ok(model.clone());
             }
-            let file = catalog::ensure(spec, &|_, _| {})?;
             let device = if role == Role::Vad { "cpu" } else { self.device.as_str() };
             let backend = match device {
                 "cpu" => Backend::Cpu,
@@ -230,9 +278,16 @@ pub struct Transcriber {
     /// it stopped: the audio goes on being recorded, with no text
     pub failed: AtomicBool,
     pub final_pass: Arc<FinalPass>,
-    audio: Mutex<Option<Sender<Vec<f32>>>>,
-    queue: Mutex<Option<Receiver<Vec<f32>>>>,
+    audio: Mutex<Sender<Vec<f32>>>,
+    /// locked only to take from it: stop() empties it when the live thread cannot
+    queue: Mutex<Receiver<Vec<f32>>>,
+    /// samples in it
+    queued: AtomicUsize,
+    /// see behind()
+    late: AtomicBool,
     stopping: AtomicBool,
+    /// stopped, and out of time: what is left is recorded, not recognized
+    hurry: AtomicBool,
     /// off for a source that keeps time (a mic: silence added there would shift the timeline)
     pub fill_gaps: AtomicBool,
     /// samples heard so far: the timeline
@@ -292,9 +347,12 @@ impl Transcriber {
             undone,
             failed: AtomicBool::new(false),
             final_pass,
-            audio: Mutex::new(Some(tx)),
-            queue: Mutex::new(Some(rx)),
+            audio: Mutex::new(tx),
+            queue: Mutex::new(rx),
+            queued: AtomicUsize::new(0),
+            late: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
+            hurry: AtomicBool::new(false),
             fill_gaps: AtomicBool::new(true),
             pos: AtomicI64::new(0),
             done: Mutex::new(None),
@@ -304,14 +362,13 @@ impl Transcriber {
 
     pub fn start(self: &Arc<Self>) {
         self.final_pass.start();
-        let rx = self.queue.lock().unwrap().take().expect("started once");
         let (done_tx, done_rx) = channel();
         *self.done.lock().unwrap() = Some(done_rx);
         let me = self.clone();
         let thread = std::thread::Builder::new()
             .name("asr".into())
             .spawn(move || {
-                me.run(rx);
+                me.run();
                 let _ = done_tx.send(());
             })
             .expect("asr thread");
@@ -319,22 +376,52 @@ impl Transcriber {
     }
 
     pub fn feed(&self, pcm: &[f32]) {
-        if let Some(tx) = self.audio.lock().unwrap().as_ref() {
-            let _ = tx.send(pcm.to_vec());
-        }
+        self.queued.fetch_add(pcm.len(), Ordering::SeqCst);
+        let _ = self.audio.lock().unwrap().send(pcm.to_vec());
+    }
+
+    /// Recognition does not keep up: seconds of audio wait for it, here or before the
+    /// final pass. True until they are nearly gone.
+    pub fn behind(&self) -> bool {
+        let waiting = self.queued.load(Ordering::SeqCst) + self.final_pass.waiting.load(Ordering::SeqCst);
+        let late = is_behind(waiting, self.late.load(Ordering::SeqCst));
+        self.late.store(late, Ordering::SeqCst);
+        late
     }
 
     pub fn stop(&self) {
+        self.stop_within(FINISH_WITHIN, HAND_OVER_WITHIN);
+    }
+
+    /// All the audio heard has gone to on_audio when this returns, recognized or not.
+    fn stop_within(&self, finish: Duration, hand_over: Duration) {
         self.stopping.store(true, Ordering::SeqCst);
         let done = self.done.lock().unwrap().take();
         if let Some(done) = done {
-            if done.recv_timeout(Duration::from_secs(60)) == Err(RecvTimeoutError::Timeout) {
-                (self.cb.on_error)("The recognizer did not stop in time; the end of the meeting may be missing");
-            } else if let Some(thread) = self.thread.lock().unwrap().take() {
-                let _ = thread.join();
+            let mut ended = done.recv_timeout(finish).is_ok();
+            if !ended {
+                (self.cb.on_error)("The recognizer did not finish in time: the end of the meeting is recorded, but its text may be missing");
+                self.hurry.store(true, Ordering::SeqCst); // the live thread records the rest...
+                ended = done.recv_timeout(hand_over).is_ok();
+            }
+            if ended {
+                if let Some(thread) = self.thread.lock().unwrap().take() {
+                    let _ = thread.join();
+                }
+            } else {
+                self.record_rest(); // ...unless it is stuck, or its model still loads
             }
         }
         self.final_pass.stop();
+    }
+
+    /// What is in the queue goes to the recording alone.
+    fn record_rest(&self) {
+        let queue = self.queue.lock().unwrap();
+        while let Ok(pcm) = queue.try_recv() {
+            self.queued.fetch_sub(pcm.len(), Ordering::SeqCst);
+            (self.cb.on_audio)(&pcm);
+        }
     }
 
     fn spoken(&self) -> Option<String> {
@@ -345,7 +432,7 @@ impl Transcriber {
 
     // ---- the live thread ----------------------------------------------------
 
-    fn run(&self, rx: Receiver<Vec<f32>>) {
+    fn run(&self) {
         let mut live = Live {
             recent: Vec::new(),
             level: 0.0,
@@ -356,23 +443,30 @@ impl Transcriber {
             buf: Vec::new(),
             last_audio: Instant::now(),
         };
-        if let Err(e) = self.recognize(&rx, &mut live) {
+        if let Err(e) = self.recognize(&mut live) {
             self.failed.store(true, Ordering::SeqCst);
             (self.cb.on_error)(&format!("Recognizer stopped: {e}"));
             // No transcript, but the meeting is still recorded: transcribe audio.wav later.
-            while let Some(pcm) = self.next_audio(&rx, &mut live, false) {
+            while let Some(pcm) = self.next_audio(&mut live, false) {
                 if !pcm.is_empty() {
                     (self.cb.on_audio)(&pcm);
                 }
             }
         }
+        let rest = std::mem::take(&mut live.buf); // less than a block
+        if !rest.is_empty() {
+            (self.cb.on_audio)(&rest);
+        }
+        if self.hurry.load(Ordering::SeqCst) {
+            self.record_rest();
+        }
     }
 
-    fn recognize(&self, rx: &Receiver<Vec<f32>>, live: &mut Live) -> Result<(), String> {
+    fn recognize(&self, live: &mut Live) -> Result<(), String> {
         let live_model = self.models.get(Role::Live)?;
         let vad_model = self.models.get(Role::Vad)?;
         live.frame = vad_model.vad_info().map_err(err)?.frame_samples.max(1) as i64;
-        let mut session = live_model.session().map_err(err)?;
+        let mut session = session(&live_model, Share::Live)?;
         let mut vad = vad_model.vad_session().map_err(err)?;
         let mut carry: Option<Opening> = None;
         'meeting: loop {
@@ -380,7 +474,7 @@ impl Transcriber {
             let opening = match carry.take() {
                 Some(opening) => opening,
                 None => loop {
-                    let Some(block) = self.next_block(rx, live) else { break 'meeting };
+                    let Some(block) = self.next_block(live) else { break 'meeting };
                     match self.quiet_block(&mut vad, live, &block) {
                         Ok(Some(opening)) => break opening,
                         Ok(None) => {}
@@ -390,7 +484,7 @@ impl Transcriber {
             };
             live.stretches += 1;
             let id = live.stretches;
-            match self.stretch(&mut session, &mut vad, rx, live, id, opening) {
+            match self.stretch(&mut session, &mut vad, live, id, opening) {
                 Ok(Next::Pause) => {}
                 Ok(Next::Cut(rest)) => carry = Some(rest),
                 Ok(Next::End) => break 'meeting,
@@ -429,12 +523,12 @@ impl Transcriber {
     }
 
     /// A stretch of speech, streamed live, until a pause ends it, it grows too long
-    /// (cut: the rest opens the next), or the meeting ends.
+    /// (cut: the rest opens the next), or the meeting ends. Behind, it goes on without the
+    /// live text, which costs the most: the final pass writes it anyway.
     fn stretch(
         &self,
         session: &mut Session,
         vad: &mut VadSession,
-        rx: &Receiver<Vec<f32>>,
         live: &mut Live,
         id: u64,
         opening: Opening,
@@ -447,18 +541,16 @@ impl Transcriber {
             family: Some(StreamExtension::ParakeetStream(ParakeetStreamOptions { att_context_right: Some(ATT_RIGHT) })),
             ..Default::default()
         };
-        let mut stream = session.stream(&run, &options).map_err(|e| fail(err(e)))?;
+        let mut stream = match self.behind() {
+            true => None,
+            false => Some(session.stream(&run, &options).map_err(|e| fail(err(e)))?),
+        };
         let mut audio = opening.audio;
         let mut frames = opening.frames;
-        if !audio.is_empty() {
-            let update = stream.feed(&audio).map_err(|e| fail(err(e)))?;
-            if update.committed_changed || update.tentative_changed {
-                self.partial(id, &stream.text());
-            }
-        }
+        self.preview(&mut stream, id, &audio).map_err(fail)?;
         loop {
-            let Some(block) = self.next_block(rx, live) else {
-                self.close(&mut stream, live, id, start, &audio, &frames, None).map_err(fail)?;
+            let Some(block) = self.next_block(live) else {
+                self.close(stream, live, id, start, &audio, &frames, None).map_err(fail)?;
                 return Ok(Next::End);
             };
             let (new, speech) = vad_frames(vad, &block).map_err(fail)?;
@@ -467,13 +559,13 @@ impl Transcriber {
             self.advance(live, &block);
             audio.extend_from_slice(&block);
             frames.extend(new);
-            let update = stream.feed(&block).map_err(|e| fail(err(e)))?;
-            if update.committed_changed || update.tentative_changed {
-                self.partial(id, &stream.text());
+            if self.behind() {
+                stream = None; // for the rest of the stretch: with a gap in it, it would show nonsense
             }
+            self.preview(&mut stream, id, &block).map_err(fail)?;
             let quiet = frames.iter().rev().take_while(|(_, p)| *p < SPEECH_P).count() as i64;
             if (quiet * live.frame) as f64 >= END_PAUSE_S * SAMPLE_RATE as f64 {
-                self.close(&mut stream, live, id, start, &audio, &frames, None).map_err(fail)?;
+                self.close(stream, live, id, start, &audio, &frames, None).map_err(fail)?;
                 return Ok(Next::Pause);
             }
             let pos = self.pos.load(Ordering::SeqCst);
@@ -490,22 +582,29 @@ impl Transcriber {
                 let at = (quietest.1 * frame + frame / 2 - start).max(BLOCK as i64).min(pos - start);
                 // Before this one can be done: what it leaves unfinished waits for the rest.
                 self.undone.lock().unwrap().insert(id + 1, start + at);
-                self.close(&mut stream, live, id, start, &audio, &frames, Some(at as usize)).map_err(fail)?;
+                self.close(stream, live, id, start, &audio, &frames, Some(at as usize)).map_err(fail)?;
                 let rest_frames = frames.iter().filter(|(g, _)| g * frame >= start + at).copied().collect();
                 return Ok(Next::Cut(Opening { start: start + at, audio: audio[at as usize..].to_vec(), frames: rest_frames }));
             }
         }
     }
 
-    fn partial(&self, id: u64, text: &transcribe_cpp::StreamText) {
-        let preview = segmenter::untagged(&format!("{}{}", text.committed, text.tentative), " ").trim().to_string();
-        (self.cb.on_partial)(id, &preview);
+    /// More audio for the live text, if there is one, and what it says now.
+    fn preview(&self, stream: &mut Option<Stream<'_>>, id: u64, pcm: &[f32]) -> Result<(), String> {
+        let Some(stream) = stream.as_mut().filter(|_| !pcm.is_empty()) else { return Ok(()) };
+        let update = stream.feed(pcm).map_err(err)?;
+        if update.committed_changed || update.tentative_changed {
+            let text = stream.text();
+            let preview = segmenter::untagged(&format!("{}{}", text.committed, text.tentative), " ").trim().to_string();
+            (self.cb.on_partial)(id, &preview);
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
     fn close(
         &self,
-        stream: &mut transcribe_cpp::Stream<'_>,
+        stream: Option<Stream<'_>>,
         live: &mut Live,
         id: u64,
         start: i64,
@@ -513,9 +612,13 @@ impl Transcriber {
         frames: &[(i64, f32)],
         length: Option<usize>,
     ) -> Result<(), String> {
-        stream.finalize().map_err(err)?;
-        let tags = segmenter::tags(&stream.text().full);
-        stream.reset();
+        let tags = match stream {
+            Some(mut stream) => {
+                stream.finalize().map_err(err)?;
+                segmenter::tags(&stream.text().full)
+            }
+            None => Vec::new(),
+        };
         let lang = match self.spoken() {
             Some(lang) => Some(lang),
             None => self.language_of(live, tags.last().map(String::as_str)),
@@ -556,18 +659,23 @@ impl Transcriber {
     }
 
     /// The next 100 ms block; None once stopped with nothing left.
-    fn next_block(&self, rx: &Receiver<Vec<f32>>, live: &mut Live) -> Option<Vec<f32>> {
+    fn next_block(&self, live: &mut Live) -> Option<Vec<f32>> {
         while live.buf.len() < BLOCK {
-            let pcm = self.next_audio(rx, live, true)?;
+            let pcm = self.next_audio(live, true)?;
             live.buf.extend_from_slice(&pcm);
         }
         Some(live.buf.drain(..BLOCK).collect())
     }
 
-    /// Audio as it comes (empty while there is none); None once stopped and drained.
-    fn next_audio(&self, rx: &Receiver<Vec<f32>>, live: &mut Live, fill: bool) -> Option<Vec<f32>> {
-        match rx.recv_timeout(Duration::from_millis(100)) {
+    /// Audio as it comes (empty while there is none); None once stopped and drained, or in a hurry.
+    fn next_audio(&self, live: &mut Live, fill: bool) -> Option<Vec<f32>> {
+        if self.hurry.load(Ordering::SeqCst) {
+            return None;
+        }
+        let next = self.queue.lock().unwrap().recv_timeout(Duration::from_millis(100));
+        match next {
             Ok(pcm) => {
+                self.queued.fetch_sub(pcm.len(), Ordering::SeqCst);
                 live.last_audio = Instant::now();
                 Some(pcm)
             }
@@ -595,6 +703,10 @@ enum Next {
     Cut(Opening),
     /// the meeting ended
     End,
+}
+
+fn is_behind(waiting: usize, was: bool) -> bool {
+    waiting >= if was { CAUGHT_UP } else { BEHIND }
 }
 
 fn vad_frames(vad: &mut VadSession, block: &[f32]) -> Result<(Vec<(i64, f32)>, bool), String> {
@@ -645,6 +757,8 @@ pub struct FinalPass {
     on_error: Box<dyn Fn(&str) + Send + Sync>,
     jobs: Mutex<Option<Sender<Option<Job>>>>,
     queue: Mutex<Option<Receiver<Option<Job>>>>,
+    /// samples waiting for it, those it is at not counted
+    waiting: AtomicUsize,
     /// its last stretch came back with an error, or it has no model
     pub failing: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -667,6 +781,7 @@ impl FinalPass {
             on_error,
             jobs: Mutex::new(Some(tx)),
             queue: Mutex::new(Some(rx)),
+            waiting: AtomicUsize::new(0),
             failing: AtomicBool::new(false),
             thread: Mutex::new(None),
         })
@@ -682,6 +797,7 @@ impl FinalPass {
     /// pcm None: nothing to transcribe, just report the stretch as done.
     fn submit(&self, id: u64, pcm: Option<Vec<f32>>, start: i64, lang: Option<String>, preferred: Vec<String>) {
         if let Some(tx) = self.jobs.lock().unwrap().as_ref() {
+            self.waiting.fetch_add(pcm.as_ref().map_or(0, Vec::len), Ordering::SeqCst);
             let _ = tx.send(Some(Job { id, pcm, start, lang, preferred }));
         }
     }
@@ -704,27 +820,31 @@ impl FinalPass {
 
     fn run(&self, rx: Receiver<Option<Job>>) {
         let load = self.model.lock().unwrap().take().expect("a model");
-        let loaded = load().and_then(|model| model.session().map(|s| (model, s)).map_err(err));
-        let mut ready = match loaded {
-            Ok(ready) => Some(ready),
-            Err(e) => {
-                (self.on_error)(&format!("Final pass unavailable: {e}"));
-                self.failing.store(true, Ordering::SeqCst);
-                None
-            }
-        };
+        let mut ready: Option<Option<(Model, Session)>> = None;
         while let Ok(Some(job)) = rx.recv() {
-            if let (Some((model, session)), Some(pcm)) = (ready.as_mut(), job.pcm.as_ref()) {
-                match transcribe(session, model, pcm, job.lang.as_deref(), &self.vocabulary, job.start, &job.preferred) {
-                    Ok(found) => {
-                        for s in found {
-                            (self.on_sentence)(&s.text, s.lang.as_deref(), s.start, s.end);
-                        }
-                        self.failing.store(false, Ordering::SeqCst);
-                    }
+            self.waiting.fetch_sub(job.pcm.as_ref().map_or(0, Vec::len), Ordering::SeqCst);
+            if let Some(pcm) = &job.pcm {
+                // loaded for the first stretch: what shows the live text goes before it
+                let ready = ready.get_or_insert_with(|| match load().and_then(|model| Ok((session(&model, Share::Final)?, model))) {
+                    Ok((session, model)) => Some((model, session)),
                     Err(e) => {
+                        (self.on_error)(&format!("Final pass unavailable: {e}"));
                         self.failing.store(true, Ordering::SeqCst);
-                        (self.on_error)(&format!("Final pass: {e}"));
+                        None
+                    }
+                });
+                if let Some((model, session)) = ready {
+                    match transcribe(session, model, pcm, job.lang.as_deref(), &self.vocabulary, job.start, &job.preferred) {
+                        Ok(found) => {
+                            for s in found {
+                                (self.on_sentence)(&s.text, s.lang.as_deref(), s.start, s.end);
+                            }
+                            self.failing.store(false, Ordering::SeqCst);
+                        }
+                        Err(e) => {
+                            self.failing.store(true, Ordering::SeqCst);
+                            (self.on_error)(&format!("Final pass: {e}"));
+                        }
                     }
                 }
             }
@@ -812,6 +932,49 @@ mod tests {
         assert_eq!(pick(&mut t, None, &preferred), None);
         assert_eq!(pick(&mut t, Some("pl-PL"), &preferred), None);
         assert_eq!(pick(&mut t, Some("pl-PL"), &preferred).as_deref(), Some("pl-PL"));
+    }
+
+    #[test]
+    fn each_session_has_its_share_of_the_processor() {
+        let all = |backend, cores| [Share::Live, Share::Final, Share::Diar, Share::Alone].map(|s| threads_on(backend, cores, s));
+        assert_eq!(all("cpu", 2), [1, 1, 2, 2]);
+        assert_eq!(all("CPU", 4), [1, 2, 2, 4]);
+        assert_eq!(all("cpu", 12), [4, 6, 2, 8]);
+        assert_eq!(all("vulkan", 12), [2, 4, 2, 4]);
+        assert_eq!(all("metal", 1), [1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn behind_until_it_has_caught_up() {
+        assert!(!is_behind(BEHIND - 1, false));
+        assert!(is_behind(BEHIND, false));
+        assert!(is_behind(CAUGHT_UP, true));
+        assert!(!is_behind(CAUGHT_UP - 1, true));
+    }
+
+    #[test]
+    fn a_recognizer_that_never_ends_loses_no_audio() {
+        let models = Arc::new(Models::new(catalog::DEFAULT_FINAL, "cpu", Box::new(|| {})));
+        let (recorded, errors): (Arc<Mutex<Vec<f32>>>, Arc<Mutex<usize>>) = Default::default();
+        let (r, e) = (recorded.clone(), errors.clone());
+        let t = Transcriber::new(models, None, vec![], vec![], Callbacks {
+            on_partial: Box::new(|_, _| {}),
+            on_sentence: Box::new(|_, _, _, _| {}),
+            on_final: Box::new(|_| {}),
+            on_audio: Box::new(move |pcm| r.lock().unwrap().extend_from_slice(pcm)),
+            on_error: Box::new(move |_| *e.lock().unwrap() += 1),
+        });
+        let (_stuck, done) = channel(); // a live thread whose model still loads
+        *t.done.lock().unwrap() = Some(done);
+        let pcm: Vec<f32> = (0..BEHIND + 100).map(|i| i as f32).collect();
+        for chunk in pcm.chunks(800) {
+            t.feed(chunk);
+        }
+        assert!(t.behind());
+        t.stop_within(Duration::from_millis(10), Duration::from_millis(10));
+        assert_eq!(*recorded.lock().unwrap(), pcm);
+        assert_eq!(*errors.lock().unwrap(), 1);
+        assert!(!t.behind());
     }
 
     #[test]

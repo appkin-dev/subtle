@@ -335,7 +335,7 @@ impl Dictation {
         let preferred = settings.strings("preferred_languages");
         let spoken = languages::spoken(settings.str("dictation_language").as_deref(), &preferred);
         let model = models.get(Role::Final)?;
-        let mut session = model.session().map_err(|e| e.to_string())?;
+        let mut session = asr::session(&model, asr::Share::Alone)?;
         let parts = asr::transcribe(&mut session, &model, &loud, spoken.as_deref(), &settings.strings("vocabulary"), 0, &preferred)?;
         drop(session);
         timings.insert("recognize".into(), json!(since(start)));

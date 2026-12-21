@@ -53,6 +53,8 @@ pub enum Event {
     Translation { id: i64, text: Option<String>, error: Option<String> },
     /// "me" for your mic, else 1, 2, ... in order of appearance in the meeting's audio
     Speaker { id: i64, who: Value },
+    /// recognition fell behind (LiveSession.asr.behind()), or has caught up
+    Behind(bool),
     Error(String),
 }
 
@@ -162,12 +164,13 @@ impl LiveSession {
             let models_for_diar = models.clone();
             let speaker_event = on_event.clone();
             let error_event = on_event.clone();
+            let (w1, w2, w3, w4) = (weak.clone(), weak.clone(), weak.clone(), weak.clone());
             let diarizer = Diarizer::new(
                 Box::new(move || models_for_diar.get(Role::Diar)),
                 Box::new(move |id, n| speaker_event(Event::Speaker { id, who: json!(n) })),
                 Box::new(move |message| error_event(Event::Error(message.to_string()))),
+                Box::new(move || w4.upgrade().is_some_and(|s| s.asr.behind())),
             );
-            let (w1, w2, w3) = (weak.clone(), weak.clone(), weak.clone());
             let (final_event, error_event) = (on_event.clone(), on_event.clone());
             let asr = Transcriber::new(
                 models,
@@ -295,7 +298,9 @@ impl LiveSession {
     /// audio heard is past the pause, and no stretch that began within it is still
     /// being spoken or recognized. By the audio's clock: live text comes a second and
     /// more after the voice, so waiting for it by the wall's cut sentences in two.
+    /// And, as it looks four times a second anyway, whether recognition keeps up.
     fn settle(&self) {
+        let mut behind = false;
         loop {
             {
                 let closed = self.closed.0.lock().unwrap();
@@ -303,6 +308,10 @@ impl LiveSession {
                 if *closed {
                     return;
                 }
+            }
+            if self.asr.behind() != behind {
+                behind = !behind;
+                (self.on_event)(Event::Behind(behind));
             }
             let done = {
                 let mut joiner = self.joiner.lock().unwrap();

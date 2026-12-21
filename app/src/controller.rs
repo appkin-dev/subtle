@@ -641,6 +641,8 @@ impl Controller {
             "stopping": s.stopping,
             "started": if s.session.is_some() { json!(s.session_started) } else { Value::Null },
             "stops_at": s.stops_at,
+            // recognition does not keep up with the meeting: no live text until it does
+            "behind": s.session.as_ref().is_some_and(|m| m.asr.behind()),
             "keys_problem": s.keys_problem,
         })
     }
@@ -912,10 +914,10 @@ impl Controller {
         }
         let recorder = session.recorder.clone().expect("a meeting has a recorder");
         self.emit("session", json!({"started": false, "id": recorder.id, "folder": recorder.folder.to_string_lossy(), "recap": recap}));
-        // Live preview and speakers only serve meetings (speakers files too): freed now,
-        // the rest after `unload_after_min`.
+        // The speaker model serves meetings and files alone: freed now. The rest after
+        // `unload_after_min`: the live text's too, or the next meeting reads it again.
         let models = self.lock().models.clone();
-        models.close(&[Role::Live, Role::Diar], &|| {
+        models.close(&[Role::Diar], &|| {
             let s = self.lock();
             s.session.is_some() || s.starting || s.file_running
         });
@@ -990,6 +992,10 @@ impl Controller {
     }
 
     fn on_session_event(&self, session_id: &str, event: Event) {
+        if let Event::Behind(_) = event {
+            self.emit_status();
+            return;
+        }
         let (kind, data, reply_for) = {
             let mut s = self.lock();
             match &event {
@@ -1018,6 +1024,7 @@ impl Controller {
                     ("speaker", json!({"id": id, "speaker": who}), who == "me")
                 }
                 Event::Error(message) => ("error", json!({"message": message}), false),
+                Event::Behind(_) => unreachable!("the status says it"),
             }
         };
         self.emit(kind, data);
