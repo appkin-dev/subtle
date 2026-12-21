@@ -124,6 +124,8 @@ struct State {
     reply_epoch: u64,
     /// when the live summary was last updated
     reply_summed: Option<Instant>,
+    /// lines the summary has not taken in yet
+    reply_unseen: usize,
     reply_job: bool,
     reply: Option<Value>,
     partials: BTreeMap<u64, String>,
@@ -191,6 +193,7 @@ impl Controller {
                 turns: 0,
                 reply_epoch: 0,
                 reply_summed: None,
+                reply_unseen: 0,
                 reply_job: false,
                 reply: None,
                 partials: BTreeMap::new(),
@@ -1078,6 +1081,7 @@ impl Controller {
     fn cancel_reply(&self, s: &mut State) {
         s.reply_epoch += 1;
         s.reply_summed = None;
+        s.reply_unseen = 0;
         s.reply_turn = None;
         self.changed.notify_all();
         if s.reply.take().is_some() {
@@ -1114,6 +1118,7 @@ impl Controller {
         let now = Instant::now();
         let unsummed = s.reply_turn.as_ref().and_then(|t| t.unsummed).or(Some(now));
         s.turns += 1;
+        s.reply_unseen += 1;
         s.reply_turn = Some(replies::Turn { session: session_id.to_string(), id: s.turns, said: now, unsummed, undrafted: true });
         self.changed.notify_all();
         if !s.reply_job {
@@ -1158,7 +1163,8 @@ impl Controller {
                     turn.undrafted = false;
                 }
             }
-            let start = s.lines.len().saturating_sub(replies::CONTEXT);
+            let unseen = s.reply_unseen;
+            let start = s.lines.len().saturating_sub(replies::lines_for(round, unseen));
             let lines: Vec<replies::Line> = s.lines[start..]
                 .iter()
                 .filter(|l| l["session"] == turn.session.as_str())
@@ -1180,7 +1186,7 @@ impl Controller {
                 Some(why) => Err(why),
                 None => replies::live(&lines, &read, &write, &previous, round.drafts, round.summary),
             };
-            self.reply_made(turn.id, epoch, round, previous, made);
+            self.reply_made(turn.id, epoch, round, unseen, previous, made);
         }
         if self.lock().session.is_none() {
             self.after_use();
@@ -1188,8 +1194,8 @@ impl Controller {
     }
 
     /// Show what a round made for the line `turn`, unless a setting or the end of the call
-    /// came meanwhile (`epoch`).
-    fn reply_made(&self, turn: u64, epoch: u64, round: replies::Round, previous: String, made: Result<Option<Value>, String>) {
+    /// came meanwhile (`epoch`). `seen`: the lines a summary took in.
+    fn reply_made(&self, turn: u64, epoch: u64, round: replies::Round, seen: usize, previous: String, made: Result<Option<Value>, String>) {
         let mut s = self.lock();
         if epoch != s.reply_epoch || self.closing() {
             return;
@@ -1202,6 +1208,9 @@ impl Controller {
             Err(e) => json!({"error": e, "requests": []}),
         };
         let summary = result["summary"].as_str().filter(|x| !x.is_empty()).map(str::to_string);
+        if round.summary && summary.is_some() {
+            s.reply_unseen = s.reply_unseen.saturating_sub(seen); // else the next one takes them in
+        }
         if s.turns != turn {
             // A newer line came. The completed recap is still useful during long turns.
             let Some(summary) = summary else { return };

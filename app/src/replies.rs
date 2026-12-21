@@ -11,6 +11,8 @@ use crate::notes;
 
 /// recent final sentences, never the running partials
 pub const CONTEXT: usize = 10;
+/// ...and at most, for a summary with many new ones
+const MAX_LINES: usize = 30;
 /// seconds to let a speaker finish, coalescing a burst of sentences
 pub const PAUSE: Duration = Duration::from_millis(900);
 /// also update the summary during uninterrupted speech
@@ -23,6 +25,13 @@ const ANSWER_TOKENS: u32 = 700;
 /// The summary alone. Gemma stops by itself after 75-100 tokens, 160 in Hindi; an answer
 /// cut short is no JSON, and the round is lost.
 const SUMMARY_TOKENS: u32 = 300;
+
+/// Recent lines a round reads: a summary, all that came since the last one (`unseen`), or
+/// what was said while it rested would never be in it. At most MAX_LINES: the previous
+/// summary, not the transcript, is what it remembers a long call by.
+pub fn lines_for(round: Round, unseen: usize) -> usize {
+    if round.summary { unseen.clamp(CONTEXT, MAX_LINES) } else { CONTEXT }
+}
 
 /// The newest line of the call and what is still to be made of it.
 #[derive(Debug, Clone)]
@@ -306,6 +315,14 @@ mod tests {
         assert!(made.windows(2).all(|w| w[1].0 - w[0].0 >= 23_000), "{made:?}");
         assert!((12..=14).contains(&made.len()), "{made:?}");
         assert!(made.last().unwrap().0 > *said.last().unwrap(), "the last line is in it");
+    }
+
+    #[test]
+    fn a_summary_reads_all_that_is_new() {
+        assert_eq!(lines_for(SUMMARY, 3), 10);
+        assert_eq!(lines_for(BOTH, 17), 17);
+        assert_eq!(lines_for(SUMMARY, 200), 30);
+        assert_eq!(lines_for(DRAFTS, 17), 10);
     }
 
     #[test]

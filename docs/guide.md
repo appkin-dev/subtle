@@ -267,8 +267,8 @@ language to speak in **Reply in** and the one you read in **Summary and
 translations**. The defaults are English for drafts and the transcript's
 translation language for reading, falling back to Russian when translation is off.
 
-- **Live summary** updates a short recap from the previous summary and up to
-  ten recent finished lines. It works even without a question. The first one
+- **Live summary** updates a short recap from the previous summary and the
+  finished lines since then (ten at least, thirty at most). It works even without a question. The first one
   comes at the first pause, or after five seconds of continuous speech; then
   Subtle rests for 20 seconds after each update. The previous
   summary stays visible while the next update or final notes are being written.
