@@ -387,6 +387,7 @@ impl LiveSession {
                 Box::new(move |id, text, error| on_event(Event::Translation { id, text, error })),
                 self.vocabulary.clone(),
                 self.translator_ready.clone(),
+                false,
             ));
         }
         translator.is_some()

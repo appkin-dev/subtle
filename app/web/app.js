@@ -459,7 +459,7 @@ function llmRows(row, select, translator) {
       : !f ? `Not found on this computer${S.platform === "win32" ? " or in WSL" : ""}. Install ${esc(h.name)}, sign in, then Look again.`
       : `${f.where === "WSL" ? "In WSL" : "On this computer"}: <code>${esc(f.path)}</code>, ${esc(f.version)}. `
         + (f.signed_in ? `Signed in. ` : `<span class="err">Not signed in: run <code>${esc(h.sign_in)}</code> in a terminal${f.where === "WSL" ? " in WSL" : ""}.</span> `)
-        + `Subtle runs it as installed, headless, once for each request, in an empty folder; the text goes to ${esc(h.company)} and counts against your ${esc(h.plan)} plan’s limits.`;
+        + `Subtle runs it as installed, headless, a new process for each request, in an empty folder; ${h.id === "claude-code" ? "the next one is started ahead, to answer sooner; " : ""}the text goes to ${esc(h.company)} and counts against your ${esc(h.plan)} plan’s limits.`;
     return runsOn
       + row("Found", there, `<button class="btn small" data-action="harness-look" ${S.looking ? "disabled" : ""}><svg><use href="#i-refresh"/></svg>Look again</button>`)
       + row("Model", h.model ? `<code>${esc(h.model)}</code> by default: the quickest, and the lightest on your plan. ${h.models.filter((m) => m !== h.model).map((m) => `<code>${esc(m)}</code>`).join(", ")} write better notes, slower.` : `Empty: ${esc(h.name)}’s own default. Any model your plan has.`,

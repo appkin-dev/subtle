@@ -173,7 +173,10 @@ recent dictation. Press **Ctrl + Enter** to process the whole draft once
 
 In another app, the hotkey applies the same preferences immediately and types
 the result at the cursor; under Wayland it goes to the clipboard where the
-desktop does not let Subtle type ([On Linux](#on-linux)).
+desktop does not let Subtle type ([On Linux](#on-linux)). Up to three words with
+no pause between them ("Sounds good.") are typed as recognized, at once: the
+**Polished** style has nothing to do there, unless they need translating or you
+have custom instructions.
 On upgrade, an explicitly saved dictation choice takes precedence over an
 editor preference for the same field.
 
@@ -328,7 +331,8 @@ tells whether you are.
   name goes on the command line). In WSL it runs through `wsl.exe -e env
   PATH=…` with the PATH the CLI was found with (an npm install needs its node).
   Claude Code: `claude -p --safe-mode --setting-sources project --tools ""
-  --no-session-persistence --output-format json` with a system prompt of its
+  --no-session-persistence --input-format stream-json --output-format
+  stream-json --verbose` with a system prompt of its
   own: no tools, none of your CLAUDE.md, hooks, MCP or settings (advisor, reply
   language), no sessions saved. Codex: `codex exec --ephemeral --sandbox
   read-only --ignore-user-config --ignore-rules`, with web search and the
@@ -338,8 +342,19 @@ tells whether you are.
   reads the global `~/.codex/AGENTS.md` all the same; nothing turns it off.
   The JSON schema for notes goes in the text of the request: `wsl.exe` breaks
   quotes in arguments.
-- **Speed.** Measured from Windows through WSL: a sentence takes 2–3 s with
-  Claude Code (`haiku`), ~3.7 s with Codex; notes on a short meeting 3–4 s.
+- **Started ahead.** Starting takes Claude Code almost as long as answering a
+  sentence, so one process (~155 MB) waits for the next request: it is started
+  when you press the dictation key, when a meeting or a file starts that needs
+  the language model, and after each short request. It gets one request, answers
+  and ends, so requests never see each other. It ends without one after 5
+  minutes, when the models are unloaded, when you choose another language model
+  and with Subtle. If it turns out not to answer, the request goes to a new
+  process. Codex takes its request only as it starts: nothing is started ahead.
+- **At once.** Up to two lines of a meeting or a file are translated at the same
+  time (an API: four, Gemma: two).
+- **Speed.** Through WSL a sentence takes 0.8–3 s with Claude Code (`haiku`),
+  nearly all of it the model's own time, and ~3.7 s with Codex; notes on a
+  short meeting 3–4 s.
 - **Model:** Claude Code defaults to `haiku` (the quickest, and the lightest on
   the plan's limits); `sonnet`, `opus`, `fable` or a full name also work. For
   Codex it is empty: its own default model.
@@ -378,7 +393,9 @@ neither downloaded nor loaded, and all of it works where Gemma does not
 - A model that does not understand reasoning effort or a JSON schema is asked
   without them and not offered them again. A busy API (429, 5xx) is asked
   again; a refused key, no network or no quota leaves the sentence
-  untranslated, with the reason in the status. A dictation is pasted
+  untranslated, with the reason in the status. After two such sentences in a
+  row, a meeting's next ones fail at once for 3 s instead of each waiting its
+  turn; a file's wait and are tried up to four times. A dictation is pasted
   untranslated, as spoken, only if no translation was needed; otherwise it is
   not pasted (untranslated text in someone else's window is worse than
   nothing), it stays in **Recent dictations** under **Write & dictate**, and the pill says

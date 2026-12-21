@@ -1,8 +1,7 @@
 //! Sentence translation by the language model (llm.rs).
 
 use std::collections::VecDeque;
-use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -10,7 +9,7 @@ use regex::Regex;
 
 use crate::difflib;
 use crate::languages;
-use crate::llm::{self, Ask, LlmError};
+use crate::llm::{self, Ask, LlmError, Remote};
 
 /// TranslateGemma's prompt shape (one user message, two blank lines before the text)
 /// plus the meeting's previous sentences: with them the model picks the right sense of a
@@ -123,76 +122,265 @@ pub fn translate(text: &str, lang: Option<&str>, target: &str, earlier: &[String
 
 pub type OnResult = Box<dyn Fn(i64, Option<String>, Option<String>) + Send + Sync>;
 
-/// Translates sentences one at a time on its own thread, in arrival order. `ready()`
-/// returns once the language model is up (or failed to come up): the sentences wait for
-/// it instead of failing.
+/// One request: the line, its language, the lines before it and the time it may take.
+type Request = Box<dyn Fn(&Job, &[String]) -> Result<String, LlmError> + Send + Sync>;
+
+/// a line's requests give up after this
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// Two lines in a row that found no language model: the next ones, for this long, fail
+/// without asking. Each would wait out its own time, behind it the ones that could be
+/// translated by then. One alone may be a hiccup.
+const DOWN: u32 = 2;
+const DOWN_FOR: Duration = Duration::from_secs(3);
+/// A file's lines have time: asked again this many times, DOWN_FOR apart, before the first
+/// is given up. From then on they fail as a meeting's do, until one gets through.
+const TRIES: u32 = 4;
+/// threads: as many as any model is asked at once
+const WORKERS: usize = 4;
+
+/// How many lines are translated at once: at a turn every few seconds one is enough, but
+/// fast talk, a slow model and a file make a queue. An API takes them side by side; the
+/// local model has a slot more than this, for a summary or a dictation; a CLI is a
+/// process of ~155 MB each.
+fn at_once() -> usize {
+    match llm::remote() {
+        Some(Remote::Api(_)) => WORKERS,
+        Some(Remote::Cli(_)) | None => 2,
+    }
+}
+
+struct Job {
+    id: i64,
+    text: String,
+    lang: Option<String>,
+    /// the lines said just before it, taken as it came: they may still be in translation
+    context: Vec<String>,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Job>,
+    earlier: VecDeque<String>,
+    closed: bool,
+    /// the language model is up, or failed to come up
+    ready: bool,
+    /// in translation now
+    running: usize,
+    submitted: usize,
+    done: usize,
+    /// requests that ended, however they did
+    asked: usize,
+    /// lines in a row that found no language model, the last one's when and why
+    misses: u32,
+    missed: Option<(Instant, String)>,
+    given_up: bool,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+    target: String,
+    patient: bool,
+    request: Request,
+    on_result: OnResult,
+}
+
+/// Translates sentences on its own threads, a few at once: started in arrival order,
+/// their results may come in another. `ready()` returns once the language model is up (or
+/// failed to come up): the sentences wait for it instead of failing. A `patient` one (a
+/// file's) waits out a language model that does not answer for a moment.
 pub struct Translator {
-    jobs: Mutex<Option<Sender<(i64, String, Option<String>)>>>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    shared: Arc<Shared>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Translator {
-    pub fn new(target: &str, on_result: OnResult, terms: Vec<String>, ready: Arc<dyn Fn() + Send + Sync>) -> Arc<Translator> {
-        let (tx, rx) = channel::<(i64, String, Option<String>)>();
-        let target_code = target.to_string();
-        let thread = std::thread::Builder::new()
-            .name("translator".into())
-            .spawn(move || {
-                ready();
-                let mut earlier: VecDeque<String> = VecDeque::with_capacity(CONTEXT);
-                while let Ok((id, text, lang)) = rx.recv() {
-                    // Context helps a whole sentence; a fragment cut from run-on speech
-                    // gets the context blended into its translation instead.
-                    let whole = text.trim_end().chars().last().is_some_and(|c| ".?!…。？！".contains(c));
-                    let context: Vec<String> = if whole { earlier.iter().cloned().collect() } else { Vec::new() };
-                    if earlier.len() == CONTEXT {
-                        earlier.pop_front();
-                    }
-                    earlier.push_back(text.clone());
-                    if languages::base(lang.as_deref()) == languages::base(Some(&target_code)) {
-                        on_result(id, None, None); // already in the target language
-                        continue;
-                    }
-                    let timeout = Duration::from_secs(20);
-                    let mut result = translate(&text, lang.as_deref(), &target_code, &context, timeout, &terms);
-                    if let Ok(r) = &result {
-                        if !context.is_empty() && r.chars().count() > 2 * text.chars().count() + 20 {
-                            // Far longer than its source: the context got translated too.
-                            result = translate(&text, lang.as_deref(), &target_code, &[], timeout, &terms);
-                        }
-                    }
-                    match result {
-                        // The language tag can lag a speaker change: some are in the target language.
-                        Ok(r) => on_result(id, if same(&text, &r) { None } else { Some(r) }, None),
-                        Err(e) => on_result(id, None, Some(e.to_string())), // any failure costs this line, never the translator
-                    }
-                }
+    pub fn new(target: &str, on_result: OnResult, terms: Vec<String>, ready: Arc<dyn Fn() + Send + Sync>, patient: bool) -> Arc<Translator> {
+        let to = target.to_string();
+        let request: Request = Box::new(move |job, context| translate(&job.text, job.lang.as_deref(), &to, context, TIMEOUT, &terms));
+        Translator::with(target, on_result, ready, patient, request)
+    }
+
+    fn with(target: &str, on_result: OnResult, ready: Arc<dyn Fn() + Send + Sync>, patient: bool, request: Request) -> Arc<Translator> {
+        let shared = Arc::new(Shared { queue: Mutex::default(), changed: Condvar::new(), target: target.to_string(), patient, request, on_result });
+        let once: Arc<OnceLock<()>> = Arc::default();
+        let threads = (0..WORKERS)
+            .map(|_| {
+                let (shared, ready, once) = (shared.clone(), ready.clone(), once.clone());
+                std::thread::Builder::new()
+                    .name("translator".into())
+                    .spawn(move || {
+                        once.get_or_init(|| ready());
+                        shared.queue().ready = true;
+                        shared.changed.notify_all();
+                        shared.work();
+                    })
+                    .expect("translator thread")
             })
-            .expect("translator thread");
-        Arc::new(Translator { jobs: Mutex::new(Some(tx)), thread: Mutex::new(Some(thread)) })
+            .collect();
+        Arc::new(Translator { shared, threads: Mutex::new(threads) })
     }
 
     pub fn submit(&self, id: i64, text: &str, lang: Option<&str>) {
-        if let Some(tx) = self.jobs.lock().unwrap().as_ref() {
-            let _ = tx.send((id, text.to_string(), lang.map(str::to_string)));
+        let mut q = self.shared.queue();
+        if q.closed {
+            return;
         }
+        // Context helps a whole sentence; a fragment cut from run-on speech
+        // gets the context blended into its translation instead.
+        let whole = text.trim_end().chars().last().is_some_and(|c| ".?!…。？！".contains(c));
+        let context: Vec<String> = if whole { q.earlier.iter().cloned().collect() } else { Vec::new() };
+        if q.earlier.len() == CONTEXT {
+            q.earlier.pop_front();
+        }
+        q.earlier.push_back(text.to_string());
+        q.submitted += 1;
+        q.jobs.push_back(Job { id, text: text.to_string(), lang: lang.map(str::to_string), context });
+        drop(q);
+        self.shared.changed.notify_all();
     }
 
     pub fn close(&self) {
-        self.jobs.lock().unwrap().take();
+        self.shared.queue().closed = true;
+        self.shared.changed.notify_all();
     }
 
     /// Wait for what was submitted, up to `timeout`.
     pub fn join(&self, timeout: Duration) {
-        let thread = self.thread.lock().unwrap().take();
-        if let Some(thread) = thread {
-            let deadline = Instant::now() + timeout;
-            while !thread.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
+        self.wait(Some(Instant::now() + timeout), Duration::MAX, &|_, _| {});
+    }
+
+    /// Wait for what was submitted for as long as the language model answers or refuses,
+    /// `progress(done, of)` saying how far it is. How many lines are left without a result:
+    /// none, unless it did neither for `stall`. The time it takes to come up does not count.
+    pub fn finish(&self, stall: Duration, progress: &dyn Fn(usize, usize)) -> usize {
+        self.wait(None, stall, progress)
+    }
+
+    fn wait(&self, until: Option<Instant>, stall: Duration, progress: &dyn Fn(usize, usize)) -> usize {
+        let (mut told, mut asked, mut moved) = (None, 0, Instant::now());
+        loop {
+            let ended = self.threads.lock().unwrap().iter().all(JoinHandle::is_finished);
+            let (done, of) = {
+                let q = self.shared.queue();
+                if q.asked != asked || !q.ready {
+                    (asked, moved) = (q.asked, Instant::now());
+                }
+                (q.done, q.submitted)
+            };
+            if told != Some(done) {
+                told = Some(done);
+                progress(done, of);
             }
-            if thread.is_finished() {
-                let _ = thread.join();
+            if ended || until.is_some_and(|u| Instant::now() >= u) || moved.elapsed() >= stall {
+                return of - done;
             }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Translator {
+    fn drop(&mut self) {
+        self.close(); // else its threads would wait for lines for ever
+    }
+}
+
+impl Shared {
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn work(&self) {
+        while let Some(job) = self.next() {
+            // any failure costs this line, never the translator
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.line(&job)));
+            let result = result.unwrap_or_else(|_| Err(LlmError::Failed("Translation: an internal error (see subtle.log)".into())));
+            match result {
+                // The language tag can lag a speaker change: some are in the target language.
+                Ok(r) => (self.on_result)(job.id, r.filter(|r| !same(&job.text, r)), None),
+                Err(e) => (self.on_result)(job.id, None, Some(e.to_string())),
+            }
+            let mut q = self.queue();
+            q.running -= 1;
+            q.done += 1;
+            drop(q);
+            self.changed.notify_all();
+        }
+    }
+
+    /// The next line, once there is one and room for it; None when closed and empty.
+    fn next(&self) -> Option<Job> {
+        let mut q = self.queue();
+        loop {
+            // asked each time: another model may be chosen during a meeting
+            if !q.jobs.is_empty() && q.running < at_once() {
+                q.running += 1;
+                return q.jobs.pop_front();
+            }
+            if q.closed && q.jobs.is_empty() {
+                return None;
+            }
+            q = self.changed.wait(q).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// The line's translation, None if it is in the target language already.
+    fn line(&self, job: &Job) -> Result<Option<String>, LlmError> {
+        if languages::base(job.lang.as_deref()) == languages::base(Some(&self.target)) {
+            return Ok(None);
+        }
+        let result = self.ask(job, &job.context)?;
+        if !job.context.is_empty() && result.chars().count() > 2 * job.text.chars().count() + 20 {
+            // Far longer than its source: the context got translated too.
+            return self.ask(job, &[]).map(Some);
+        }
+        Ok(Some(result))
+    }
+
+    fn ask(&self, job: &Job, context: &[String]) -> Result<String, LlmError> {
+        let mut tries = 0;
+        loop {
+            self.down(tries > 0)?;
+            let result = (self.request)(job, context);
+            let mut q = self.queue();
+            q.asked += 1;
+            match &result {
+                Err(LlmError::Unavailable(why)) => {
+                    q.misses += 1;
+                    q.missed = Some((Instant::now(), why.clone()));
+                    tries += 1;
+                    if self.patient && !q.given_up && tries < TRIES {
+                        continue;
+                    }
+                    q.given_up = true;
+                }
+                _ => {
+                    q.misses = 0;
+                    q.given_up = false;
+                }
+            }
+            return result;
+        }
+    }
+
+    /// Fails while the language model is known to be down; a patient line waits instead,
+    /// as one asked `again` does.
+    fn down(&self, again: bool) -> Result<(), LlmError> {
+        loop {
+            let left = {
+                let q = self.queue();
+                let Some((at, why)) = q.missed.as_ref().filter(|_| q.misses >= DOWN || again) else { return Ok(()) };
+                let left = DOWN_FOR.saturating_sub(at.elapsed());
+                if left.is_zero() {
+                    return Ok(());
+                }
+                if !self.patient || q.given_up {
+                    return Err(LlmError::Unavailable(why.clone()));
+                }
+                left
+            };
+            std::thread::sleep(left);
         }
     }
 }
@@ -229,5 +417,92 @@ mod tests {
         let rules = instructions(None, "de", &[]);
         assert!(rules.contains("<line>: in any language,") && rules.contains("Keep names of products, systems and people as they are.\nAnswer"));
         assert_eq!(request("x", &["a".into()]), "Said just before it, for context only, not to be translated:\na\n\n<line>x</line>");
+    }
+
+    type Results = Arc<Mutex<Vec<(i64, Option<String>, Option<String>)>>>;
+
+    /// A translator into English whose language model is `request`, and what it reports.
+    fn translator(patient: bool, request: Request) -> (Arc<Translator>, Results) {
+        let results: Results = Arc::default();
+        let to = results.clone();
+        let t = Translator::with("en", Box::new(move |id, text, error| to.lock().unwrap().push((id, text, error))), Arc::new(|| {}), patient, request);
+        (t, results)
+    }
+
+    #[test]
+    fn a_slow_line_holds_up_no_other() {
+        let asked: Arc<Mutex<Vec<(i64, Vec<String>)>>> = Arc::default();
+        let log = asked.clone();
+        let (t, results) = translator(
+            false,
+            Box::new(move |job, context| {
+                log.lock().unwrap().push((job.id, context.to_vec()));
+                std::thread::sleep(Duration::from_millis(if job.id == 1 { 400 } else { 20 }));
+                Ok(format!("translated {}", job.id))
+            }),
+        );
+        for (id, text) in [(1, "Раз."), (2, "Два."), (3, "и три"), (4, "Четыре.")] {
+            t.submit(id, text, Some("ru-RU"));
+        }
+        t.submit(5, "Five.", Some("en-US")); // needs none
+        t.close();
+        let told = Mutex::new(Vec::new());
+        assert_eq!(t.finish(Duration::from_secs(10), &|done, of| told.lock().unwrap().push((done, of))), 0);
+        assert_eq!(told.lock().unwrap().last(), Some(&(5, 5)));
+        let results = results.lock().unwrap();
+        assert_eq!(results.last().unwrap().0, 1);
+        assert!(results.contains(&(4, Some("translated 4".into()), None)) && results.contains(&(5, None, None)));
+        // the lines before it as they were said, whatever is translated by then; none for a fragment
+        let mut asked = asked.lock().unwrap().clone();
+        asked.sort();
+        let context = |lines: &[&str]| lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        assert_eq!(asked, [(1, context(&[])), (2, context(&["Раз."])), (3, context(&[])), (4, context(&["Два.", "и три"]))]);
+    }
+
+    #[test]
+    fn a_meeting_does_not_wait_for_a_model_that_is_down() {
+        let asked = Arc::new(Mutex::new(0));
+        let count = asked.clone();
+        let (t, results) = translator(
+            false,
+            Box::new(move |_, _| {
+                *count.lock().unwrap() += 1;
+                std::thread::sleep(Duration::from_millis(100));
+                Err(LlmError::Unavailable("no answer".into()))
+            }),
+        );
+        for id in 0..40 {
+            t.submit(id, "Раз.", Some("ru-RU"));
+        }
+        t.close();
+        t.join(Duration::from_secs(10));
+        assert!(*asked.lock().unwrap() <= 3, "{}", asked.lock().unwrap()); // at once, and one more
+        let results = results.lock().unwrap();
+        assert_eq!(results.len(), 40);
+        assert!(results.iter().all(|r| r.2.as_deref() == Some("no answer")));
+    }
+
+    #[test]
+    fn a_file_waits_for_it() {
+        let since = Instant::now();
+        let (t, results) = translator(
+            true,
+            Box::new(move |_, _| if since.elapsed() < Duration::from_secs(1) { Err(LlmError::Unavailable("busy".into())) } else { Ok("translated".into()) }),
+        );
+        for id in 0..40 {
+            t.submit(id, "Раз.", Some("ru-RU"));
+        }
+        t.close();
+        assert_eq!(t.finish(Duration::from_secs(20), &|_, _| {}), 0);
+        let results = results.lock().unwrap();
+        assert!(results.len() == 40 && results.iter().all(|r| r.1.is_some()));
+    }
+
+    #[test]
+    fn a_model_that_hangs_is_given_up() {
+        let (t, _) = translator(false, Box::new(|_, _| { std::thread::sleep(Duration::from_secs(3)); Ok("late".into()) }));
+        t.submit(1, "Раз.", Some("ru-RU"));
+        t.close();
+        assert_eq!(t.finish(Duration::from_millis(200), &|_, _| {}), 1);
     }
 }

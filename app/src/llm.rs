@@ -188,6 +188,7 @@ pub fn use_provider(remote: Option<Remote>, local: bool) {
         s.failure = None;
     }
     changed();
+    harness::rest(); // one started ahead was the last choice's
     if stop_local {
         stop();
     }
@@ -511,8 +512,20 @@ fn serve(stops: u64, exe: &Path, file: &Path, cpu: Option<String>) -> Result<(),
     Ok(())
 }
 
-/// Stop the local server, or the start under way (an API in use stays). Safe to call any time.
+/// A CLI that answers may be asked soon: have it started. Nothing for the others.
+pub fn warm() {
+    if let Some(Remote::Cli(h)) = remote() {
+        harness::prepare(&h);
+        if remote() != Some(Remote::Cli(h)) {
+            harness::rest(); // another was chosen meanwhile
+        }
+    }
+}
+
+/// Stop the local server, or the start under way (an API in use stays), and the CLI
+/// process that waits for a request. Safe to call any time.
 pub fn stop() {
+    harness::rest();
     let server = {
         let mut s = state();
         s.phase = Phase::Stopped;
