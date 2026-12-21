@@ -690,11 +690,26 @@ impl Controller {
         found.or(fallback)
     }
 
+    /// The mic to dictate with, listing the devices afresh: it takes a while.
     pub fn dictation_mic(&self) -> Option<Device> {
         self.refresh_devices();
-        let label = self.settings.str("mic_device");
         let default = self.lock().default_mic.clone();
-        self.resolve(label.as_deref().filter(|l| *l != "off"), default.as_deref(), "Microphone")
+        self.resolve(self.chosen_mic().as_deref(), default.as_deref(), "Microphone")
+    }
+
+    /// The same mic from the devices as last listed, so that listening starts at once. None
+    /// when they have to be listed again: the chosen mic was not there (it may be now), or
+    /// the system's default is one they do not have.
+    pub fn listed_mic(&self) -> Option<Device> {
+        let chosen = self.chosen_mic();
+        // The default is asked for each time: it changes with every headset put on or off,
+        // and a dictation into the one before would be lost.
+        let default = if chosen.is_none() { Some(audio::default_mic()?) } else { None };
+        listed_mic(&self.lock().devices, chosen.as_deref(), default.as_deref())
+    }
+
+    fn chosen_mic(&self) -> Option<String> {
+        self.settings.str("mic_device").filter(|l| l != "off" && !l.is_empty())
     }
 
     /// The dictation hotkey went down: load what it will need while the user speaks.
@@ -2170,6 +2185,15 @@ pub fn legal_dir() -> Option<PathBuf> {
     folder.is_dir().then_some(folder)
 }
 
+/// The mic with the label `chosen`, or the index `default` when none is chosen.
+fn listed_mic(devices: &[Device], chosen: Option<&str>, default: Option<&str>) -> Option<Device> {
+    let wanted = |d: &&Device| match chosen {
+        Some(label) => d.label() == label,
+        None => Some(d.index.as_str()) == default,
+    };
+    devices.iter().filter(|d| !d.loopback).find(wanted).cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2188,6 +2212,18 @@ mod tests {
         assert!(url.starts_with("mailto:hello@appkin.dev?subject=Subtle%200.5.0&body=%0A%0A---%0ASent%20from%20Subtle."));
         assert_eq!(source_url(Some("0.5.0")), "https://github.com/appkin-dev/subtle/tree/v0.5.0");
         assert_eq!(source_url(None), SOURCE);
+    }
+
+    #[test]
+    fn the_listed_mic_is_the_one_asked_for() {
+        let device = |index: &str, name: &str, loopback| Device { index: index.into(), name: name.into(), loopback, channels: 1, rate: 48000 };
+        let devices = [device("out:1", "Headset", true), device("in:1", "Headset", false), device("in:2", "Webcam", false)];
+        let index = |chosen, default| listed_mic(&devices, chosen, default).map(|d| d.index);
+        assert_eq!(index(Some("Mic: Webcam"), None).as_deref(), Some("in:2"));
+        assert_eq!(index(None, Some("in:1")).as_deref(), Some("in:1"));
+        // connected since the devices were listed: they must be listed again
+        assert_eq!(index(Some("Mic: AirPods"), None), None);
+        assert_eq!(index(None, Some("in:3")), None);
     }
 
     #[test]

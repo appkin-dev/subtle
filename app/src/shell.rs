@@ -1,7 +1,8 @@
 //! Subtle's window, tray, one running copy, start with the computer, and updates
 //! (update.rs), around the core in this same process: the controller, the page's server
 //! on 127.0.0.1, the hotkeys and the dictation pill. The window shows the page the
-//! server serves.
+//! server serves. It is made when it is first shown: started hidden, Subtle is a tray icon
+//! and a hotkey, and does without a browser engine's processes.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,7 +11,7 @@ use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::Color;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -29,9 +30,24 @@ struct Core {
     overlay: Arc<Overlay>,
 }
 
+/// What the window needs to be made.
+#[derive(Default)]
+struct Page {
+    /// the page's address, once the core serves it
+    url: Option<Url>,
+    /// it was asked for before that
+    asked: bool,
+}
+
 #[derive(Default)]
 pub struct Shell {
     core: Mutex<Option<Core>>,
+    /// Held while the window is made, so that it is made once. Never taken on the main
+    /// thread, which making it waits for.
+    page: Mutex<Page>,
+    /// The page was told that nobody sees it (`page_seen`).
+    #[cfg(windows)]
+    unseen: AtomicBool,
     settings: Mutex<Value>,
     recording: AtomicBool,
     meeting: Mutex<Option<MenuItem<Wry>>>,
@@ -97,17 +113,23 @@ pub fn run(hidden: bool, quit_running: bool) -> i32 {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() != "main" {
-                    return;
+            if window.label() != "main" {
+                return;
+            }
+            let app = window.app_handle();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    if app.tray_by_id("subtle").is_some() {
+                        let _ = window.hide(); // it keeps running in the tray
+                        page_seen(app, false);
+                    } else {
+                        quit(app);
+                    }
                 }
-                api.prevent_close();
-                let app = window.app_handle();
-                if app.tray_by_id("subtle").is_some() {
-                    let _ = window.hide(); // it keeps running in the tray
-                } else {
-                    quit(app);
-                }
+                // Windows says 0 x 0 when it is minimized, and its size again when it is back.
+                WindowEvent::Resized(size) => page_seen(app, size.width > 0 && window.is_visible().unwrap_or(true)),
+                _ => {}
             }
         })
         .build(context);
@@ -228,22 +250,35 @@ fn did_not_start(app: &AppHandle, why: &str) {
 }
 
 fn on_ready(app: &AppHandle, url: &str, hidden: bool) -> Result<(), String> {
-    let url = url.parse().map_err(|e| format!("the window's address: {e}"))?;
+    let url: Url = url.parse().map_err(|e| format!("the window's address: {e}"))?;
     // Never hidden without a tray: there would be no way back to it.
-    let visible = !(setting(app, "tray", true) && (hidden || setting(app, "start_hidden", false)));
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    let hidden = setting(app, "tray", true) && (hidden || setting(app, "start_hidden", false));
+    {
+        let shell = app.state::<Shell>();
+        let mut page = shell.page.lock().unwrap();
+        page.url = Some(url.clone());
+        if !hidden || page.asked {
+            make_window(app, url)?;
+        }
+    }
+    sync_tray(app);
+    sync_autostart(app);
+    update::start(app);
+    Ok(())
+}
+
+/// Not on the main thread: on Windows, making a webview inside an event handler never ends.
+fn make_window(app: &AppHandle, url: Url) -> Result<WebviewWindow, String> {
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("Subtle")
         .inner_size(1200.0, 780.0)
         .min_inner_size(720.0, 480.0)
         .background_color(Color(0x18, 0x1a, 0x1e, 0xff)) // --bg
         .always_on_top(setting(app, "on_top", false))
-        .visible(visible)
         .build()
         .map_err(|e| format!("Subtle's window could not open: {e}"))?;
-    sync_tray(app);
-    sync_autostart(app);
-    update::start(app);
-    Ok(())
+    page_seen(app, true); // whatever its first events said, before it was on the screen
+    Ok(window)
 }
 
 /// The tray icon as the settings say: built, or removed, when they change.
@@ -346,12 +381,68 @@ fn setting(app: &AppHandle, key: &str, default: bool) -> bool {
     app.state::<Shell>().settings.lock().unwrap()[key].as_bool().unwrap_or(default)
 }
 
+/// Show the window, made now if Subtle started hidden.
 pub fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        return reveal(&window);
     }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shell = app.state::<Shell>();
+        let made = {
+            let mut page = shell.page.lock().unwrap();
+            if shell.quit_asked.load(Ordering::SeqCst) {
+                return;
+            }
+            match (app.get_webview_window("main"), page.url.clone()) {
+                (Some(window), _) => Ok(window), // a call just before this one made it
+                (None, Some(url)) => make_window(&app, url),
+                (None, None) => {
+                    page.asked = true; // the core is starting: `on_ready` shows it
+                    return;
+                }
+            }
+        };
+        match made {
+            Ok(window) => reveal(&window),
+            Err(e) => {
+                crate::logln!("{e}");
+                app.dialog().message(e).title("Subtle").kind(MessageDialogKind::Error).blocking_show();
+            }
+        }
+    });
+}
+
+fn reveal(window: &WebviewWindow) {
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    page_seen(window.app_handle(), true);
+}
+
+/// Tell the page whether anybody sees it: hidden, it draws nothing and its animations stop.
+/// Windows' WebView2 does not see by itself that its window is hidden or minimized; the
+/// other systems' webviews do.
+fn page_seen(app: &AppHandle, seen: bool) {
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        // On the main thread, in turn with the window's own events: the last one is right.
+        let _ = app.run_on_main_thread(move || {
+            let Some(window) = handle.get_webview_window("main") else { return };
+            if handle.state::<Shell>().unseen.swap(!seen, Ordering::SeqCst) != seen {
+                return; // as it was: a window being resized says so all the time
+            }
+            let _ = window.with_webview(move |webview| {
+                // SAFETY: the webview's own controller, on the thread that made it.
+                if let Err(e) = unsafe { webview.controller().SetIsVisible(seen) } {
+                    crate::logln!("the page's visibility: {e}");
+                }
+            });
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (app, seen);
 }
 
 /// Quit: the core saves a running meeting first, then the shell ends.
@@ -361,6 +452,7 @@ fn quit(app: &AppHandle) {
     }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide(); // saving the meeting can take seconds: no frozen window meanwhile
+        page_seen(app, false);
     }
     let app = app.clone();
     std::thread::spawn(move || {

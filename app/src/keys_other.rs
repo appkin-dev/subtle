@@ -13,6 +13,7 @@ use std::time::Duration;
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+use crate::borrowed::{Borrowed, Clipboard, LENT};
 use crate::hotkeys::{Hotkeys, Keys};
 
 /// The app, for its global shortcuts: set by the shell before the hotkeys start.
@@ -31,6 +32,7 @@ pub fn keys() -> Box<dyn Keys> {
 #[derive(Default)]
 struct Desktop {
     registered: Mutex<Vec<Shortcut>>,
+    borrowed: Borrowed,
 }
 
 /// A hotkey's virtual-key codes as a shortcut the desktop knows.
@@ -93,6 +95,7 @@ impl Keys for Desktop {
                 let _ = app.global_shortcut().unregister(old);
             }
         }
+        self.borrowed.settle();
     }
 
     fn reload(&self, hotkeys: Weak<Hotkeys>) {
@@ -104,25 +107,60 @@ impl Keys for Desktop {
     }
 
     fn paste(&self, _hotkeys: &Hotkeys, text: &str) -> Result<bool, String> {
-        use enigo::{Direction, Enigo, Key, Keyboard, Settings};
         std::thread::sleep(Duration::from_millis(150)); // the hotkey's own keys up
-        let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-        let old = clipboard.get_text().ok();
-        clipboard.set_text(text.to_string()).map_err(|e| format!("the clipboard refused the text: {e}"))?;
-        let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-        let modifier = if cfg!(target_os = "macos") { Key::Meta } else { Key::Control };
-        let typed = enigo
-            .key(modifier, Direction::Press)
-            .and_then(|_| enigo.key(Key::Unicode('v'), Direction::Click))
-            .and_then(|_| enigo.key(modifier, Direction::Release));
-        std::thread::sleep(Duration::from_millis(400)); // let the app read it before the old text comes back
-        if typed.is_err() {
-            return Ok(false); // it is on the clipboard: the pill says to paste it
-        }
-        if let Some(old) = old {
-            let _ = clipboard.set_text(old);
-        }
-        Ok(true)
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (borrowed, text) = (self.borrowed.clone(), text.to_string());
+        // The dictation is over once the keys are sent; this thread sees to the clipboard.
+        std::thread::spawn(move || {
+            let lent = arboard::Clipboard::new()
+                .map_err(|e| e.to_string())
+                .and_then(|mut clipboard| borrowed.lend(&mut clipboard, &text).map(|turn| (clipboard, turn)));
+            let (mut clipboard, turn) = match lent {
+                Ok(lent) => lent,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            let typed = press_paste();
+            let _ = tx.send(Ok(typed.is_ok())); // false: it is on the clipboard, and the pill says to paste it
+            std::thread::sleep(LENT);
+            borrowed.give_back(&mut clipboard, turn, typed.is_err());
+            #[cfg(target_os = "linux")]
+            {
+                *HELD.lock().unwrap() = Some(clipboard);
+            }
+        });
+        rx.recv().map_err(|_| "typing the text failed (see subtle.log)".to_string())?
+    }
+}
+
+/// Under X11 the text on the clipboard goes when the last Clipboard of the program that put
+/// it there does: this one stays as long as Subtle.
+#[cfg(target_os = "linux")]
+static HELD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
+/// Ctrl+V, or Cmd+V on a Mac. Keep what it returns until the app has seen the keys: under
+/// X11 a layout without a V (a Russian one) has one only as long as that lives.
+fn press_paste() -> Result<enigo::Enigo, String> {
+    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
+    let modifier = if cfg!(target_os = "macos") { Key::Meta } else { Key::Control };
+    enigo
+        .key(modifier, Direction::Press)
+        .and_then(|_| enigo.key(Key::Unicode('v'), Direction::Click))
+        .and_then(|_| enigo.key(modifier, Direction::Release))
+        .map_err(|e| e.to_string())?;
+    Ok(enigo)
+}
+
+impl Clipboard for arboard::Clipboard {
+    fn text(&mut self) -> Option<String> {
+        self.get_text().ok()
+    }
+
+    fn set(&mut self, text: &str) -> Result<(), String> {
+        self.set_text(text).map_err(|e| format!("the clipboard refused the text: {e}"))
     }
 }
 

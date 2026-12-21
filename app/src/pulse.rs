@@ -52,11 +52,20 @@ fn field<'a>(block: &'a [(String, String)], key: &str) -> Option<&'a str> {
     block.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
 }
 
+/// The default input now.
+pub fn default_mic() -> Option<String> {
+    default(&pactl(&["info"]).ok()?, "Source")
+}
+
+/// "Default Sink: name" or "Default Source: name" of `pactl info`.
+fn default(info: &str, kind: &str) -> Option<String> {
+    info.lines().find_map(|l| l.strip_prefix(&format!("Default {kind}: "))).map(|name| name.trim().to_string())
+}
+
 /// The outputs' monitors and the inputs, the default output's monitor and the default input.
 pub fn list_devices() -> Result<(Vec<Device>, Option<String>, Option<String>), String> {
     let info = pactl(&["info"])?;
-    let default_sink = info.lines().find_map(|l| l.strip_prefix("Default Sink: ")).map(str::trim).map(str::to_string);
-    let default_source = info.lines().find_map(|l| l.strip_prefix("Default Source: ")).map(str::trim).map(str::to_string);
+    let (default_sink, default_source) = (default(&info, "Sink"), default(&info, "Source"));
     let sinks = blocks(&pactl(&["list", "sinks"])?);
     let mut devices = Vec::new();
     let mut speakers = None;
@@ -85,6 +94,11 @@ struct Recording {
 }
 
 pub fn open(device: &Device, on_pcm: OnPcm) -> Result<Box<dyn Running>, String> {
+    // parec starts whether the device is there or not, and then hears nothing
+    let there = pactl(&["list", "short", "sources"])?.lines().any(|l| l.split('\t').nth(1) == Some(device.index.as_str()));
+    if !there {
+        return Err(format!("{} is not connected", device.label()));
+    }
     Ok(Box::new(Recording { child: Mutex::new(None), device: device.clone(), on_pcm }))
 }
 
@@ -138,5 +152,18 @@ impl Drop for Recording {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default;
+
+    #[test]
+    fn defaults_are_read_from_pactl() {
+        let info = "Server Name: pulseaudio\nDefault Sink: alsa_output.pci\nDefault Source: alsa_input.usb \nCookie: 1\n";
+        assert_eq!(default(info, "Sink").as_deref(), Some("alsa_output.pci"));
+        assert_eq!(default(info, "Source").as_deref(), Some("alsa_input.usb"));
+        assert_eq!(default("Server Name: pulseaudio\n", "Source"), None);
     }
 }
