@@ -860,6 +860,10 @@ impl FinalPass {
                 }
             }
             (self.on_final)(job.id);
+            // Only with nothing left: between two stretches of a backlog it is still behind.
+            if self.waiting.load(Ordering::SeqCst) == 0 {
+                self.busy.store(false, Ordering::SeqCst);
+            }
         }
     }
 }
@@ -964,13 +968,39 @@ mod tests {
     }
 
     #[test]
-    fn a_stretch_an_idle_final_pass_is_about_to_take_does_not_wait() {
-        let nothing = || Box::new(|_: &str| {});
-        let pass = FinalPass::new(Box::new(|| Err("none".into())), vec![], Box::new(|_, _, _, _| {}), Box::new(|_| {}), nothing());
-        pass.submit(1, Some(vec![0.0; 2 * BEHIND]), 0, None, vec![]);
-        assert_eq!(pass.behind_by(), 0);
-        pass.busy.store(true, Ordering::SeqCst); // it is at another
+    fn only_what_waits_behind_another_stretch_is_behind() {
+        let (done_tx, done) = channel();
+        let (go, wait) = channel::<()>();
+        let wait = Mutex::new(wait);
+        let pass = FinalPass::new(
+            Box::new(|| Err("none".into())), // so that a stretch takes as long as on_final below
+            vec![],
+            Box::new(|_, _, _, _| {}),
+            Box::new(move |id| {
+                let _ = done_tx.send(id);
+                let _ = wait.lock().unwrap().recv();
+            }),
+            Box::new(|_| {}),
+        );
+        let submit = |id| pass.submit(id, Some(vec![0.0; 2 * BEHIND]), 0, None, vec![]);
+        let idle = || (0..500).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            !pass.busy.load(Ordering::SeqCst)
+        });
+        submit(1);
+        assert_eq!(pass.behind_by(), 0, "about to be taken");
+        pass.start();
+        assert_eq!(done.recv().unwrap(), 1);
+        submit(2); // while it is at the first
         assert_eq!(pass.behind_by(), 2 * BEHIND);
+        go.send(()).unwrap();
+        assert_eq!(done.recv().unwrap(), 2);
+        go.send(()).unwrap();
+        assert!(idle(), "after its last stretch");
+        pass.waiting.fetch_add(2 * BEHIND, Ordering::SeqCst); // the next one, not taken yet
+        assert_eq!(pass.behind_by(), 0);
+        pass.waiting.fetch_sub(2 * BEHIND, Ordering::SeqCst);
+        pass.stop();
     }
 
     #[test]
