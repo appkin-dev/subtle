@@ -59,8 +59,8 @@ nav button.active svg { color: var(--accent); }
 .nav-sep { height: 1px; background: var(--line); margin: 10px 8px; }
 .rec-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-left: auto; animation: pulse 1.4s ease-in-out infinite; }
 .side-status { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px; font-size: 12px; color: var(--dim); }
-.chip { display: inline-flex; align-items: center; gap: 7px; }
-.chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+.chip { display: inline-flex; align-items: baseline; gap: 7px; min-width: 0; overflow-wrap: anywhere; }  /* an error can be long, a path in it one word */
+.chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; translate: 0 -1px; }
 .chip.ok::before { background: var(--ok); }
 .chip.busy::before { background: var(--text); } /* Download progress already changes the label. */
 .chip.bad::before { background: var(--warn); }
