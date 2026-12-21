@@ -89,13 +89,6 @@ pub struct Hooks {
     pub pick_file: Option<Box<dyn Fn() -> Option<String> + Send + Sync>>,
 }
 
-#[derive(Clone)]
-struct Turn {
-    session: String,
-    at: Instant,
-    id: u64,
-}
-
 struct State {
     /// The speech models, each loaded when first used and freed after `unload_after_min`.
     models: Arc<Models>,
@@ -124,12 +117,13 @@ struct State {
     /// ...and when to ask again whether it is over
     ask_at: f64,
     lines: Vec<Value>,
-    /// session and earliest time to check this turn
-    reply_turn: Option<Turn>,
+    /// the newest line, while the summary or drafts are due for it
+    reply_turn: Option<replies::Turn>,
     turns: u64,
     /// invalidates in-flight summaries on clear, stop and settings changes
     reply_epoch: u64,
-    reply_deadline: Option<Instant>,
+    /// when the live summary was last updated
+    reply_summed: Option<Instant>,
     reply_job: bool,
     reply: Option<Value>,
     partials: BTreeMap<u64, String>,
@@ -196,7 +190,7 @@ impl Controller {
                 reply_turn: None,
                 turns: 0,
                 reply_epoch: 0,
-                reply_deadline: None,
+                reply_summed: None,
                 reply_job: false,
                 reply: None,
                 partials: BTreeMap::new(),
@@ -599,6 +593,7 @@ impl Controller {
         if state.as_deref() == Some("ready") {
             if let Some(why) = llm::on_cpu().filter(|w| w != llm::INTEGRATED) {
                 self.emit_error(&format!("The translator runs on the CPU, slower: the GPU could not load it ({why})"));
+                self.emit("settings", self.public_settings()); // the live summary is off there by itself
             }
         }
     }
@@ -639,7 +634,7 @@ impl Controller {
             "translator": translator,
             // running, but on the CPU, and why: slower
             "translator_cpu": match cpu.as_deref() { None => Value::Null, Some(c) if c == llm::INTEGRATED => json!(c), Some(_) => json!("the GPU could not load it") },
-            "llm": llm::name(),
+            "llm": llm::name(false),
             "llm_api": api.map(|a| a.name()),  // the provider, when an API answers
             "recording": s.session.is_some() || s.stopping,
             "stopping": s.stopping,
@@ -891,7 +886,7 @@ impl Controller {
             st.partials.clear();
         }
         let wants_llm = target.is_some()
-            || ((s.get("live_summary").and_then(Value::as_bool).unwrap_or(false) || s.get("reply_enabled").and_then(Value::as_bool).unwrap_or(false)) && llm::chosen());
+            || ((self.summarizes() || s.get("reply_enabled").and_then(Value::as_bool).unwrap_or(false)) && llm::chosen());
         let warm = models.clone();
         self.spawn("load", move |c| {
             // the speech models first, so they get the GPU's memory before the language model
@@ -1082,12 +1077,19 @@ impl Controller {
     /// Also invalidate a request that has already reached the model.
     fn cancel_reply(&self, s: &mut State) {
         s.reply_epoch += 1;
-        s.reply_deadline = None;
+        s.reply_summed = None;
         s.reply_turn = None;
         self.changed.notify_all();
         if s.reply.take().is_some() {
             self.emit("reply", json!({"result": null}));
         }
+    }
+
+    /// The live summary runs. On by itself (settings.rs), it does not where the model is on
+    /// the processor: an update there takes longer than the wait for it, and the processor
+    /// from everything else. Turned on by the user, it runs all the same.
+    fn summarizes(&self) -> bool {
+        self.settings.bool("live_summary") && (self.settings.picked("live_summary") || !llm::slow())
     }
 
     /// One worker at most. A burst of sentences replaces the pending turn.
@@ -1096,7 +1098,7 @@ impl Controller {
         if !current || self.closing() {
             return;
         }
-        if !(self.settings.bool("live_summary") || self.settings.bool("reply_enabled")) || !llm::chosen() {
+        if !(self.summarizes() || self.settings.bool("reply_enabled")) || !llm::chosen() {
             return;
         }
         if s.lines.last().is_none_or(|l| l["session"] != session_id) {
@@ -1110,9 +1112,9 @@ impl Controller {
             self.emit("reply", json!({"result": s.reply}));
         }
         let now = Instant::now();
-        let deadline = *s.reply_deadline.get_or_insert(now + replies::MAX_WAIT);
+        let unsummed = s.reply_turn.as_ref().and_then(|t| t.unsummed).or(Some(now));
         s.turns += 1;
-        s.reply_turn = Some(Turn { session: session_id.to_string(), at: (now + replies::PAUSE).min(deadline), id: s.turns });
+        s.reply_turn = Some(replies::Turn { session: session_id.to_string(), id: s.turns, said: now, unsummed, undrafted: true });
         self.changed.notify_all();
         if !s.reply_job {
             s.reply_job = true;
@@ -1122,106 +1124,102 @@ impl Controller {
 
     fn reply_worker(&self) {
         loop {
-            let picked = {
-                let mut s = self.lock();
-                let mut picked = None;
-                while let Some(turn) = s.reply_turn.clone() {
-                    if self.closing() || s.session.is_none() {
-                        break;
-                    }
-                    let left = turn.at.saturating_duration_since(Instant::now());
-                    if !left.is_zero() {
-                        s = self.changed.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
-                        continue;
-                    }
-                    s.reply_deadline = None;
-                    let start = s.lines.len().saturating_sub(replies::CONTEXT);
-                    let lines: Vec<replies::Line> = s.lines[start..]
-                        .iter()
-                        .filter(|l| l["session"] == turn.session.as_str())
-                        .map(|l| replies::Line {
-                            speaker: crate::store::speaker_text(&l["speaker"]),
-                            text: l["text"].as_str().unwrap_or("").to_string(),
-                            at: l["at"].clone(),
-                        })
-                        .collect();
-                    let target = s.session.as_ref().and_then(|x| x.target.clone());
-                    let read = self.settings.str("reply_translation").filter(|r| !r.is_empty()).or(target).unwrap_or_else(|| "ru".into());
-                    let write = self.settings.str("reply_language").unwrap_or_else(|| "en".into());
-                    let previous = s.reply.as_ref().and_then(|r| r["summary"].as_str().map(str::to_string)).unwrap_or_default();
-                    picked = Some((turn, s.reply_epoch, lines, read, write, self.settings.bool("live_summary"), self.settings.bool("reply_enabled"), previous));
-                    break;
+            let mut s = self.lock();
+            let due = loop {
+                if self.closing() || s.session.is_none() {
+                    break None;
                 }
-                if picked.is_none() {
-                    s.reply_job = false;
+                let Some(turn) = s.reply_turn.clone() else { break None };
+                let now = Instant::now();
+                let suggest = self.settings.bool("reply_enabled");
+                let Some((at, round)) = replies::next(&turn, self.summarizes(), suggest, s.reply_summed, now) else {
+                    break None; // all is made of this line; the next one starts a new worker
+                };
+                if at <= now {
+                    break Some((turn, round));
                 }
-                picked
+                s = self.changed.wait_timeout(s, at - now).unwrap_or_else(|e| e.into_inner()).0;
             };
-            match picked {
-                Some(picked) => self.reply_round(picked),
-                None => break,
+            let Some((turn, round)) = due else {
+                s.reply_job = false;
+                break;
+            };
+            if !llm::running() && s.translator == "idle" {
+                // first: more is said meanwhile, and only now is it known where the model runs
+                drop(s);
+                self.prepare_translator();
+                continue;
             }
+            if let Some(turn) = &mut s.reply_turn {
+                if round.summary {
+                    turn.unsummed = None;
+                }
+                if round.drafts {
+                    turn.undrafted = false;
+                }
+            }
+            let start = s.lines.len().saturating_sub(replies::CONTEXT);
+            let lines: Vec<replies::Line> = s.lines[start..]
+                .iter()
+                .filter(|l| l["session"] == turn.session.as_str())
+                .map(|l| replies::Line {
+                    speaker: crate::store::speaker_text(&l["speaker"]),
+                    text: l["text"].as_str().unwrap_or("").to_string(),
+                    at: l["at"].clone(),
+                })
+                .collect();
+            let target = s.session.as_ref().and_then(|x| x.target.clone());
+            let read = self.settings.str("reply_translation").filter(|r| !r.is_empty()).or(target).unwrap_or_else(|| "ru".into());
+            let write = self.settings.str("reply_language").unwrap_or_else(|| "en".into());
+            let previous = s.reply.as_ref().and_then(|r| r["summary"].as_str().map(str::to_string)).unwrap_or_default();
+            let epoch = s.reply_epoch;
+            let unavailable = (!llm::running() && !["loading", "ready"].contains(&s.translator.as_str()))
+                .then(|| format!("The language model is not available: {}", s.translator));
+            drop(s);
+            let made = match unavailable {
+                Some(why) => Err(why),
+                None => replies::live(&lines, &read, &write, &previous, round.drafts, round.summary),
+            };
+            self.reply_made(turn.id, epoch, round, previous, made);
         }
         if self.lock().session.is_none() {
             self.after_use();
         }
     }
 
-    /// One update of the summary and drafts.
-    #[allow(clippy::type_complexity)]
-    fn reply_round(&self, picked: (Turn, u64, Vec<replies::Line>, String, String, bool, bool, String)) {
-        let (turn, epoch, lines, read, write, summarize, suggest, previous) = picked;
-        let result: Result<Option<Value>, String> = (|| {
-            if !llm::running() && self.lock().translator == "idle" {
-                self.prepare_translator();
-            }
-            {
-                let s = self.lock();
-                if s.reply_turn.as_ref().map(|t| t.id) != Some(turn.id) || self.closing() {
-                    return Ok(None);
-                }
-                if !llm::running() && !["loading", "ready"].contains(&s.translator.as_str()) {
-                    return Err(format!("The language model is not available: {}", s.translator));
-                }
-            }
-            replies::live(&lines, &read, &write, &previous, suggest, summarize)
-        })();
-        let skipped = matches!(result, Ok(None)) && {
-            let s = self.lock();
-            s.reply_turn.as_ref().map(|t| t.id) != Some(turn.id) || self.closing()
-        };
-        if !skipped {
-            let mut result = match result {
-                Ok(Some(r)) => r,
-                Ok(None) => json!({"requests": []}),
-                Err(e) => json!({"error": e, "requests": []}),
-            };
-            let mut s = self.lock();
-            if epoch == s.reply_epoch && !self.closing() {
-                let has_summary = result["summary"].as_str().is_some_and(|x| !x.is_empty());
-                let mut keep = true;
-                if s.reply_turn.as_ref().map(|t| t.id) != Some(turn.id) {
-                    // A newer line is waiting. The completed recap is still useful during long turns.
-                    if !summarize || !has_summary {
-                        keep = false;
-                    } else {
-                        result = json!({"summary": result["summary"], "requests": []});
-                    }
-                } else {
-                    s.reply_turn = None;
-                }
-                if keep {
-                    if summarize && !has_summary {
-                        result["summary"] = json!(previous);
-                    }
-                    let useful = result["summary"].as_str().is_some_and(|x| !x.is_empty())
-                        || result["requests"].as_array().is_some_and(|a| !a.is_empty())
-                        || !result["error"].is_null();
-                    s.reply = useful.then_some(result);
-                    self.emit("reply", json!({"result": s.reply}));
-                }
-            }
+    /// Show what a round made for the line `turn`, unless a setting or the end of the call
+    /// came meanwhile (`epoch`).
+    fn reply_made(&self, turn: u64, epoch: u64, round: replies::Round, previous: String, made: Result<Option<Value>, String>) {
+        let mut s = self.lock();
+        if epoch != s.reply_epoch || self.closing() {
+            return;
         }
+        if round.summary {
+            s.reply_summed = Some(Instant::now()); // failed too: the next try waits as long
+        }
+        let mut result = match made {
+            Ok(made) => made.unwrap_or_else(|| json!({"requests": []})),
+            Err(e) => json!({"error": e, "requests": []}),
+        };
+        let summary = result["summary"].as_str().filter(|x| !x.is_empty()).map(str::to_string);
+        if s.turns != turn {
+            // A newer line came. The completed recap is still useful during long turns.
+            let Some(summary) = summary else { return };
+            result = json!({"summary": summary, "requests": []});
+        } else {
+            if !round.drafts && result["error"].is_null() {
+                // the drafts on show are for this very line: they stay
+                if let Some(shown) = s.reply.clone().filter(|r| r["error"].is_null()) {
+                    result = shown;
+                }
+            }
+            result["summary"] = json!(summary.unwrap_or(previous));
+        }
+        let useful = result["summary"].as_str().is_some_and(|x| !x.is_empty())
+            || result["requests"].as_array().is_some_and(|a| !a.is_empty())
+            || !result["error"].is_null();
+        s.reply = useful.then_some(result);
+        self.emit("reply", json!({"result": s.reply}));
     }
 
     // ---- state, settings ------------------------------------------------------
@@ -1239,7 +1237,7 @@ impl Controller {
             "devices": self.device_state(),
             "models": self.model_list(),
             "languages": {"speech": languages::as_json(languages::SPEECH), "target": languages::as_json(languages::TARGET)},
-            "llm_providers": cloud::PROVIDERS.iter().map(|p| json!({"id": p.id, "name": p.name, "url": p.url, "model": p.model})).collect::<Vec<_>>(),
+            "llm_providers": cloud::PROVIDERS.iter().map(|p| json!({"id": p.id, "name": p.name, "url": p.url, "model": p.model, "quick": p.quick})).collect::<Vec<_>>(),
             "harnesses": harness::HARNESSES.iter().map(|h| json!({"id": h.id, "name": h.name, "plan": h.plan, "company": h.company,
                 "models": h.models, "model": h.model, "sign_in": h.sign_in})).collect::<Vec<_>>(),
             "lines": lines,
@@ -1258,10 +1256,12 @@ impl Controller {
         }))
     }
 
-    /// The settings as the window sees them: with what it may show of the API keys.
+    /// The settings as the window sees them: with what it may show of the API keys, and the
+    /// live summary off where it does not run by itself.
     pub fn public_settings(&self) -> Value {
         let mut settings = self.settings.snapshot();
         settings.insert("llm_keys".into(), cloud::hints());
+        settings.insert("live_summary".into(), json!(self.summarizes()));
         Value::Object(settings)
     }
 
@@ -1724,7 +1724,7 @@ impl Controller {
     }
 
     /// Queue the session for notes. One is written at a time, so live translation always
-    /// keeps one of the language model's two slots.
+    /// keeps two of the language model's three slots.
     fn write_notes(&self, session: &str) {
         {
             let mut s = self.lock();
@@ -2002,7 +2002,7 @@ impl Controller {
                     catalog::known(&self.settings.str("final_model").unwrap_or_default()).name,
                     models.backend().unwrap_or_else(|| "not loaded yet".into())
                 ),
-                format!("Language model: {}", llm::name()),
+                format!("Language model: {}", llm::name(false)),
             ],
         );
         system::open_path(&url)?;

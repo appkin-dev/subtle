@@ -22,23 +22,27 @@ pub struct Preset {
     pub url: &'static str,
     /// the default model; "" = the user picks one
     pub model: &'static str,
+    /// the default for everything but notes, where one line after another waits for its
+    /// answer; "" = `model` too
+    pub quick: &'static str,
     /// tokens a request for notes may take; None = as much as the local model's
     pub notes_tokens: Option<usize>,
 }
 
 pub const PROVIDERS: &[Preset] = &[
-    Preset { id: "anthropic", name: "Anthropic", url: "https://api.anthropic.com/v1", model: "claude-opus-5-5", notes_tokens: Some(100_000) },
-    Preset { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-6.1-terra", notes_tokens: Some(100_000) },
+    Preset { id: "anthropic", name: "Anthropic", url: "https://api.anthropic.com/v1", model: "claude-opus-5-5", quick: "claude-haiku-5-5", notes_tokens: Some(100_000) },
+    Preset { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-6.1-terra", quick: "", notes_tokens: Some(100_000) },
     Preset {
         id: "gemini",
         name: "Google Gemini",
         url: "https://generativelanguage.googleapis.com/v1beta/openai",
         model: "gemini-3.8-flash",
+        quick: "",
         notes_tokens: Some(100_000),
     },
     // OpenRouter and other servers may route to a small model: its context is not assumed.
-    Preset { id: "openrouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "", notes_tokens: None },
-    Preset { id: "custom", name: "OpenAI-compatible API", url: "", model: "", notes_tokens: None },
+    Preset { id: "openrouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "", quick: "", notes_tokens: None },
+    Preset { id: "custom", name: "OpenAI-compatible API", url: "", model: "", quick: "", notes_tokens: None },
 ];
 
 pub fn preset(id: &str) -> Option<&'static Preset> {
@@ -81,6 +85,8 @@ pub struct Provider {
     pub id: String,
     pub url: String,
     pub model: String,
+    /// what answers in its place when it is not about notes; "" = `model` does
+    pub quick: String,
     /// "" for a server that needs none
     pub key: String,
 }
@@ -92,6 +98,20 @@ impl Provider {
 
     pub fn notes_tokens(&self) -> Option<usize> {
         preset(&self.id).and_then(|p| p.notes_tokens)
+    }
+
+    /// The model a request goes to: `notes`, or anything shorter.
+    pub fn model_for(&self, notes: bool) -> &str {
+        if notes || self.quick.is_empty() {
+            &self.model
+        } else {
+            &self.quick
+        }
+    }
+
+    /// The provider as one request asks it, with the model for `notes` or for the rest.
+    pub fn asked(&self, notes: bool) -> Provider {
+        Provider { model: self.model_for(notes).to_string(), ..self.clone() }
     }
 
     /// What keeps it from answering at all, before anything is sent.
@@ -110,15 +130,25 @@ impl Provider {
     }
 }
 
+/// The models of a provider, for notes and for the rest ("" = the same one): the one the
+/// user picked does everything.
+fn picked(preset: &Preset, models: &Value) -> (String, String) {
+    match models.get(preset.id).and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()) {
+        Some(model) => (model.to_string(), String::new()),
+        None => (preset.model.to_string(), preset.quick.to_string()),
+    }
+}
+
 /// The API the settings choose (its key from api_keys.json), or None for the local model.
 pub fn provider(provider_id: &str, models: &Value, url: &str) -> Option<Provider> {
     let preset = preset(provider_id)?;
-    let model = models.get(provider_id).and_then(Value::as_str).filter(|m| !m.is_empty()).unwrap_or(preset.model);
+    let (model, quick) = picked(preset, models);
     let base = if preset.url.is_empty() { url.trim() } else { preset.url };
     Some(Provider {
         id: provider_id.to_string(),
         url: base.trim_end_matches('/').to_string(),
-        model: model.trim().to_string(),
+        model,
+        quick,
         key: keys().get(provider_id).cloned().unwrap_or_default(),
     })
 }
@@ -414,15 +444,14 @@ fn send(p: &Provider, url: &str, headers: &[(String, String)], body: Option<&Val
     let local = crate::net::is_local(url);
     loop {
         let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
-        let client = crate::net::blocking(local, left).map_err(|e| Sent::Other(AskError::Unreachable(format!("{} does not answer: {e}", p.name()))))?;
-        let mut request = match body {
-            Some(body) => client.post(url).body(body.to_string()),
-            None => client.get(url),
-        };
-        for (k, v) in headers {
-            request = request.header(k, v);
-        }
-        let response = match request.send() {
+        let sent = crate::net::send(local, left, |client| {
+            let request = match body {
+                Some(body) => client.post(url).body(body.to_string()),
+                None => client.get(url),
+            };
+            headers.iter().fold(request, |request, (k, v)| request.header(k, v))
+        });
+        let response = match sent {
             Ok(r) => r,
             Err(e) => {
                 // no connection, a wrong address, a timeout
@@ -501,12 +530,26 @@ mod tests {
 
     #[test]
     fn problems_before_anything_is_sent() {
-        let p = Provider { id: "anthropic".into(), url: "https://api.anthropic.com/v1".into(), model: "m".into(), key: String::new() };
+        let p = Provider { id: "anthropic".into(), url: "https://api.anthropic.com/v1".into(), model: "m".into(), quick: String::new(), key: String::new() };
         assert!(p.problem().unwrap().contains("API key"));
-        let p = Provider { id: "custom".into(), url: "ftp://x".into(), model: "m".into(), key: String::new() };
+        let p = Provider { id: "custom".into(), url: "ftp://x".into(), model: "m".into(), quick: String::new(), key: String::new() };
         assert!(p.problem().unwrap().contains("address"));
-        let p = Provider { id: "custom".into(), url: "http://localhost:11434/v1".into(), model: "".into(), key: String::new() };
+        let p = Provider { id: "custom".into(), url: "http://localhost:11434/v1".into(), model: "".into(), quick: String::new(), key: String::new() };
         assert!(p.problem().unwrap().contains("model"));
+    }
+
+    #[test]
+    fn a_picked_model_does_everything() {
+        let of = |id: &str, models: Value| {
+            let (model, quick) = picked(preset(id).unwrap(), &models);
+            let p = Provider { id: id.into(), url: String::new(), model, quick, key: String::new() };
+            (p.model_for(true).to_string(), p.model_for(false).to_string())
+        };
+        let both = |m: &str| (m.to_string(), m.to_string());
+        assert_eq!(of("anthropic", json!({})), ("claude-opus-5-5".into(), "claude-haiku-5-5".into()));
+        assert_eq!(of("anthropic", json!({"anthropic": " claude-sonnet-5-5 "})), both("claude-sonnet-5-5"));
+        assert_eq!(of("anthropic", json!({"anthropic": "claude-opus-5-5"})), both("claude-opus-5-5"));
+        assert_eq!(of("openai", json!({"openai": ""})), both("gpt-6.1-terra"));
     }
 
     #[test]
@@ -518,7 +561,7 @@ mod tests {
 
     #[test]
     fn texts_from_answers() {
-        let p = Provider { id: "openai".into(), url: "u".into(), model: "m".into(), key: "k".into() };
+        let p = Provider { id: "openai".into(), url: "u".into(), model: "m".into(), quick: String::new(), key: "k".into() };
         assert_eq!(openai_text(&p, &json!({"choices": [{"message": {"content": " hi "}}]})).unwrap(), "hi");
         assert!(openai_text(&p, &json!({"choices": [{"message": {"content": "x"}, "finish_reason": "length"}]})).is_err());
         let a = Provider { id: "anthropic".into(), ..p };

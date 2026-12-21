@@ -60,10 +60,13 @@ pub fn model() -> &'static Spec {
     catalog::known(catalog::LLM)
 }
 
-/// tokens, shared by the slots: an hour of transcript fits
+/// Tokens, one pool for all the slots (-kvu): a request for notes (notes.rs: 12k, counted
+/// high) and two short ones, a line to translate and a round of the live summary, say.
+/// Requests that overflow it while they run all fail, not the last one alone.
 const CONTEXT: u32 = 16384;
-/// a short request need not wait behind a long one
-const SLOTS: u32 = 2;
+/// Two lines are translated at once (translate.rs), and neither waits behind notes or the
+/// live summary. In one pool a slot takes no memory of its own.
+const SLOTS: u32 = 3;
 /// loading 5 GB from a slow disk
 const START_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -112,9 +115,10 @@ impl Remote {
         }
     }
 
-    pub fn model(&self) -> String {
+    /// The model that writes notes, or answers anything shorter.
+    pub fn model(&self, notes: bool) -> String {
         match self {
-            Remote::Api(p) => p.model.clone(),
+            Remote::Api(p) => p.model_for(notes).to_string(),
             Remote::Cli(h) => h.model.clone(),
         }
     }
@@ -222,14 +226,16 @@ fn answered(remote: &Remote, failure: Option<String>) {
     }
 }
 
-/// The model that answers, as the user knows it: "Gemma 4 E4B", "claude-opus-5-5 · Anthropic",
-/// "haiku · Claude Code".
-pub fn name() -> String {
+/// The model that writes `notes`, or answers anything shorter, as the user knows it:
+/// "Gemma 4 E4B", "claude-haiku-5-5 · Anthropic", "haiku · Claude Code".
+pub fn name(notes: bool) -> String {
     match remote() {
         None if chosen() => model().name.clone(),
         None => "no language model".into(),
-        Some(r) if !r.model().is_empty() => format!("{} · {}", r.model(), r.name()),
-        Some(r) => r.name(),
+        Some(r) => match r.model(notes) {
+            model if model.is_empty() => r.name(),
+            model => format!("{model} · {}", r.name()),
+        },
     }
 }
 
@@ -293,6 +299,14 @@ fn unpack(folder: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
     Ok(())
 }
 
+/// Threads of a server on the processor, to write and to read the prompt, of its physical
+/// `cores`. Writing waits on memory, not arithmetic: past ~8 threads it only gets slower.
+/// Reading is arithmetic: every core but one or two, which are the speech models'.
+fn cpu_threads(cores: usize) -> (usize, usize) {
+    let read = cores.saturating_sub(if cores < 8 { 1 } else { 2 }).max(1);
+    (read.min(8), read)
+}
+
 /// One llama-server process: `exe` serving the GGUF `model`, its output in `log`.
 /// On the GPU, or on the CPU if `cpu` says why not (the log then keeps the GPU's try).
 pub struct Server {
@@ -311,7 +325,6 @@ impl Server {
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
         // in the environment: other programs can read command lines
         let key: String = (0..32).map(|_| char::from(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[rand::random::<u8>() as usize % 62])).collect();
-        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
         let mut args: Vec<String> = vec!["-m".into(), model.to_string_lossy().into(), "--host".into(), "127.0.0.1".into(), "--port".into(), port.to_string()];
         if cpu.is_some() {
             args.extend(["--device".into(), "none".into()]); // no GPU at all (-ngl 0 would still offload big batches)
@@ -320,13 +333,23 @@ impl Server {
             // Vulkan reports the same free memory whatever other apps hold.
             args.extend(["-ngl".into(), "all".into()]);
         }
-        // Writing waits on memory, not arithmetic: past ~8 threads it only gets slower.
-        // Reading the prompt is arithmetic: every core.
-        args.extend(["-t".into(), cores.min(8).to_string(), "-tb".into(), cores.to_string()]);
+        let (write, read) = if cpu.is_some() {
+            // Threads that wait must not spin: speech recognition runs on this processor too.
+            args.extend(["--poll".into(), "0".into()]);
+            cpu_threads(crate::system::cores())
+        } else {
+            let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+            (all.min(8), all)
+        };
+        args.extend(["-t".into(), write.to_string(), "-tb".into(), read.to_string()]);
         // A polished dictation is mostly the dictation again: guess the next tokens from
         // what the prompt already has and check a few at once. 20-30% faster.
         args.extend(["--spec-type", "ngram-simple", "--spec-ngram-simple-size-n", "3", "--spec-ngram-simple-size-m", "16"].map(String::from));
         args.extend(["-c".into(), CONTEXT.to_string(), "-np".into(), SLOTS.to_string(), "-kvu".into(), "--reasoning".into(), "off".into(), "--no-ui".into()]);
+        // No copies of old prompts in memory: up to 8 GB of them by default, and none of
+        // Subtle's requests starts like the one before it. When the pool is full, the slots
+        // at rest are emptied without them just the same.
+        args.extend(["--cache-ram".into(), "0".into()]);
         let out = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -381,12 +404,12 @@ impl Server {
 
     fn wait_ready(&self, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
-        let client = crate::net::blocking(true, Duration::from_secs(2)).map_err(|e| e.to_string())?;
         while Instant::now() < deadline {
             if let Some(code) = self.exited() {
                 return Err(format!("llama-server exited ({code}): {}", self.last_words()));
             }
-            if client.get(format!("{}/health", self.url)).send().is_ok_and(|r| r.status().is_success()) {
+            let health = crate::net::send(true, Duration::from_secs(2), |client| client.get(format!("{}/health", self.url)));
+            if health.is_ok_and(|r| r.status().is_success()) {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(250)); // not listening yet, or 503 while the model loads
@@ -554,6 +577,12 @@ pub fn on_cpu() -> Option<String> {
     }
 }
 
+/// The local model answers, but on the processor, too slowly to follow a meeting line by
+/// line: it runs there, or will.
+pub fn slow() -> bool {
+    local() && (on_cpu().is_some() || crate::system::integrated_graphics())
+}
+
 /// Options of one request: the local model takes `max_tokens` and `temperature`, an API
 /// takes `effort` instead (its models may think first, which no cap sized to the answer
 /// leaves room for, and reasoning models reject a temperature).
@@ -564,11 +593,13 @@ pub struct Ask<'a> {
     pub schema: Option<&'a Value>,
     /// how hard a reasoning model thinks ("low" for a sentence, "medium" for notes; None: its default)
     pub effort: Option<&'a str>,
+    /// Notes on a meeting, which are worth an API's larger model (cloud::Preset::quick)
+    pub notes: bool,
 }
 
 impl Default for Ask<'_> {
     fn default() -> Self {
-        Ask { max_tokens: 512, temperature: 0.2, timeout: Duration::from_secs(60), schema: None, effort: Some("low") }
+        Ask { max_tokens: 512, temperature: 0.2, timeout: Duration::from_secs(60), schema: None, effort: Some("low"), notes: false }
     }
 }
 
@@ -586,7 +617,7 @@ pub fn complete(system: &str, user: &str, options: &Ask) -> Result<String, LlmEr
     }
     if let Some(remote) = remote {
         let answer = match &remote {
-            Remote::Api(p) => cloud::ask(p, system, user, options.schema, options.effort, options.timeout),
+            Remote::Api(p) => cloud::ask(&p.asked(options.notes), system, user, options.schema, options.effort, options.timeout),
             Remote::Cli(h) => harness::ask(h, system, user, options.schema, options.effort, options.timeout),
         };
         return match answer {
@@ -632,18 +663,19 @@ fn ask(server: &Server, system: &str, user: &str, max_tokens: u32, temperature: 
     if let Some(schema) = schema {
         body["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}});
     }
-    let client = crate::net::blocking(true, timeout).map_err(|e| LlmError::Failed(e.to_string()))?;
-    let response = client
-        .post(format!("{}/v1/chat/completions", server.url))
-        .header("Content-Type", "application/json")
-        .header("Authorization", format!("Bearer {}", server.key))
-        .body(body.to_string())
-        .send();
+    let response = crate::net::send(true, timeout, |client| {
+        client
+            .post(format!("{}/v1/chat/completions", server.url))
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {}", server.key))
+            .body(body.to_string())
+    });
     let response = match response {
         Ok(r) => r,
         Err(e) => {
-            // it was stopped, or it crashed: a crash drops the connection a moment before the process ends
-            for _ in 0..40 {
+            // It was stopped, or it crashed: a crash drops the connection a moment before the
+            // process ends. One that ran out of time tells by itself: it is slow, not gone.
+            for _ in 0..if e.is_timeout() { 1 } else { 40 } {
                 if !server.running() {
                     return Err(LlmError::Unavailable(format!("The language model stopped: {}", server.last_words())));
                 }
@@ -662,5 +694,18 @@ fn ask(server: &Server, system: &str, user: &str, max_tokens: u32, temperature: 
     match parsed["choices"][0]["message"]["content"].as_str() {
         Some(content) => Ok(content.trim().to_string()),
         None => Err(LlmError::Failed("The language model returned no text".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_processor_keeps_cores_for_speech() {
+        assert_eq!(cpu_threads(1), (1, 1));
+        assert_eq!(cpu_threads(4), (3, 3));
+        assert_eq!(cpu_threads(8), (6, 6));
+        assert_eq!(cpu_threads(14), (8, 12));
     }
 }
