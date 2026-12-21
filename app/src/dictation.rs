@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 
 use crate::asr::{self, Role, SAMPLE_RATE};
-use crate::audio::{DeviceCapture, Source};
+use crate::audio::{Device, DeviceCapture, Source};
 use crate::cleanup::clean;
 use crate::controller::Controller;
 use crate::llm::{self, Ask, LlmError};
@@ -28,8 +28,14 @@ use crate::{difflib, languages, rules, store, translate, writing};
 /// under 0.25 s is a mis-press, not speech
 const MIN_AUDIO: usize = SAMPLE_RATE / 4;
 /// The steps a dictation can take, as `timings` keys and as the pill names them.
-const STEPS: [(&str, &str); 5] =
-    [("load", "load models"), ("recognize", "recognize"), ("start_llm", "start language model"), ("polish", "polish"), ("translate", "translate")];
+const STEPS: [(&str, &str); 6] = [
+    ("load", "load models"),
+    ("recognize", "recognize"),
+    ("start_llm", "start language model"),
+    ("polish", "polish"),
+    ("translate", "translate"),
+    ("paste", "paste"),
+];
 
 const POLISH: &str = "You turn dictated speech into the text its speaker meant to type. {write} \
 Fix grammar and punctuation. Drop filler words (um, uh, like, you know, ну, короче, типа, эээ), \
@@ -110,7 +116,7 @@ pub type Paste = Box<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 struct State {
     capture: Option<DeviceCapture>,
     /// the device being listened to
-    mic: Option<crate::audio::Device>,
+    mic: Option<Device>,
     busy: bool,
     capture_id: u64,
     to_draft: bool,
@@ -170,10 +176,6 @@ impl Dictation {
             c.emit("dictation", json!({"state": "ready", "wait": wait}));
             return;
         }
-        let Some(mic) = c.dictation_mic() else {
-            c.emit("dictation", json!({"state": "ready", "error": "No microphone"}));
-            return;
-        };
         let chunks = self.chunks.clone();
         chunks.lock().unwrap().clear();
         let me = self.me.clone();
@@ -185,7 +187,22 @@ impl Dictation {
                 }
             }
         });
-        let capture = DeviceCapture::new(&mic, on_pcm).and_then(|capture| capture.start().map(|_| capture));
+        let open = |mic: &Device| DeviceCapture::new(mic, on_pcm.clone()).and_then(|capture| capture.start().map(|_| capture));
+        // What is said before the mic opens is lost, and listing the devices takes a while:
+        // it opens from the last list, and they are listed first only if that did not do.
+        let listed = c.listed_mic().and_then(|mic| open(&mic).ok().map(|capture| (mic, capture)));
+        let refresh = listed.is_some();
+        let (mic, capture) = match listed {
+            Some((mic, capture)) => (mic, Ok(capture)),
+            None => {
+                let Some(mic) = c.dictation_mic() else {
+                    c.emit("dictation", json!({"state": "ready", "error": "No microphone"}));
+                    return;
+                };
+                let capture = open(&mic);
+                (mic, capture)
+            }
+        };
         let capture_id = {
             let mut state = self.state.lock().unwrap();
             if state.capture.is_some() || state.busy {
@@ -207,6 +224,10 @@ impl Dictation {
             }
         };
         c.emit("dictation", json!({"state": "listening", "capture_id": capture_id}));
+        if refresh {
+            let c = c.clone();
+            std::thread::spawn(move || c.refresh_devices()); // for the page, and the next press
+        }
         // Load what it needs while the user speaks: after the models were unloaded, that
         // is seconds the user would otherwise wait after letting go.
         std::thread::spawn(move || c.prepare_dictation());
@@ -289,7 +310,10 @@ impl Dictation {
         };
         let typed = result["typed"].as_str().unwrap_or("").to_string();
         let copied = if untyped.is_none() && !to_draft {
-            match (self.paste)(&typed) {
+            let start = Instant::now();
+            let pasted = (self.paste)(&typed);
+            result["timings"]["paste"] = json!(since(start));
+            match pasted {
                 Ok(pasted) => !pasted,
                 Err(e) => {
                     untyped = Some(e); // what was said still shows, and is kept
@@ -488,6 +512,7 @@ mod tests {
         assert_eq!(summary(&timings, None), "recognize 0.03 s · polish 0.42 s · language model on the CPU");
         let timings = json!({"load": 1.234, "recognize": 0.5, "asr_device": "cpu", "llm_device": "cpu"});
         assert_eq!(summary(&timings, Some("not polished")), "load models 1.2 s · recognize 0.50 s · speech and language models on the CPU · not polished");
+        assert_eq!(summary(&json!({"recognize": 0.03, "paste": 0.012}), None), "recognize 0.03 s · paste 0.01 s");
     }
 
     #[test]

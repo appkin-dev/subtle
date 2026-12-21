@@ -478,7 +478,7 @@ before and after guessing words and choosing threads (below):
 - Dictation does not paste into windows run as administrator (Windows does
   not let keyboard events into them). If the clipboard holds a picture or
   files, the text is typed character by character, so as not to overwrite
-  them.
+  them. Text on the clipboard comes back about half a second after the paste.
 - The program alone (`Subtle-x64.exe`) does not update itself, and start with
   Windows and Claude's MCP server use the path it has: after moving it, turn start with
   Windows off and on, and add it to Claude again.

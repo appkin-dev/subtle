@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
 };
 
+use crate::borrowed::{Borrowed, Clipboard, LENT};
 use crate::hotkeys::{Hotkeys, Keys};
 
 /// left/right: one
@@ -45,6 +46,7 @@ static TARGET: Mutex<Option<Weak<Hotkeys>>> = Mutex::new(None);
 #[derive(Default)]
 pub struct WindowsKeys {
     thread: Mutex<Option<u32>>,
+    borrowed: Borrowed,
 }
 
 impl Keys for WindowsKeys {
@@ -83,30 +85,26 @@ impl Keys for WindowsKeys {
             }
         }
         TARGET.lock().unwrap().take();
+        self.borrowed.settle();
     }
 
     /// Type `text` into the focused window: through the clipboard (restored after) when it
     /// holds text or nothing, else key by key so an image on it survives.
     fn paste(&self, hotkeys: &Hotkeys, text: &str) -> Result<bool, String> {
         hotkeys.wait_released(Duration::from_secs(2)); // the hotkey's own keys up, or Ctrl+V lands as Ctrl+Alt+V
-        let (plain, old) = match clipboard_text() {
-            Ok((plain, old)) => match plain.then(|| set_clipboard_text(text)) {
-                Some(Err(_)) => (false, None),
-                _ => (plain, old),
-            },
-            Err(_) => (false, None),
-        };
-        if !plain {
+        let plain = clipboard_text().is_ok_and(|(plain, _)| plain);
+        let Some(turn) = plain.then(|| self.borrowed.lend(&mut TextClipboard, text).ok()).flatten() else {
             // rich content on the clipboard, or no clipboard: type it
             type_text(text);
             return Ok(true);
-        }
+        };
         // V by key code: "v" is looked up in the current layout, and a Russian one has none
         send(&[key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]);
-        std::thread::sleep(Duration::from_millis(400)); // let the app read it before the old text comes back
-        if let Some(old) = old {
-            let _ = set_clipboard_text(&old);
-        }
+        let borrowed = self.borrowed.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(LENT);
+            borrowed.give_back(&mut TextClipboard, turn, false);
+        });
         Ok(true)
     }
 }
@@ -187,6 +185,18 @@ const CF_TEXT: u32 = 1;
 const CF_OEMTEXT: u32 = 7;
 const CF_UNICODETEXT: u32 = 13;
 const CF_LOCALE: u32 = 16;
+
+struct TextClipboard;
+
+impl Clipboard for TextClipboard {
+    fn text(&mut self) -> Option<String> {
+        clipboard_text().ok().and_then(|(_, text)| text)
+    }
+
+    fn set(&mut self, text: &str) -> Result<(), String> {
+        set_clipboard_text(text)
+    }
+}
 
 fn open_clipboard() -> Result<(), String> {
     for _ in 0..10 {

@@ -17,6 +17,7 @@
 
 mod asr;
 mod audio;
+mod borrowed;
 mod catalog;
 mod cleanup;
 mod cloud;

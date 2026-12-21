@@ -6,7 +6,7 @@
 //! (pill.rs); under Wayland, where an app cannot put a window in place, a notification.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -55,11 +55,23 @@ struct State {
     stopped: bool,
 }
 
+impl State {
+    /// When the pill has to be drawn again without anybody asking, `frame` being the time
+    /// of its next animation step. None: not until something changes.
+    fn next(&self, frame: Instant) -> Option<Instant> {
+        let frame = matches!(self.kind.as_deref(), Some("listening" | "working")).then_some(frame);
+        [frame, self.until].into_iter().flatten().min()
+    }
+}
+
+/// The state, and the word that it changed (for the tick thread, which sleeps meanwhile).
+type Shared = Arc<(Mutex<State>, Condvar)>;
+
 /// `show(kind, text)` puts the pill up (or changes it), `level(rms)` feeds the listening
 /// bars, `hide()` takes it down; `hide_after` hides it later. While listening or working,
 /// the pill counts the seconds: how long the user has spoken, then how long they waited.
 pub struct Overlay {
-    state: Mutex<State>,
+    shared: Shared,
     /// what was looked at last is painted last
     painting: Mutex<()>,
     painter: Box<dyn Painter>,
@@ -76,46 +88,20 @@ fn short(message: &str) -> String {
 
 impl Overlay {
     pub fn new(painter: Box<dyn Painter>) -> Arc<Overlay> {
-        let overlay = Arc::new(Overlay { state: Mutex::default(), painting: Mutex::new(()), painter });
+        let shared = Shared::default();
+        let overlay = Arc::new(Overlay { shared: shared.clone(), painting: Mutex::new(()), painter });
         let weak = Arc::downgrade(&overlay);
-        std::thread::Builder::new()
-            .name("overlay-tick".into())
-            .spawn(move || loop {
-                std::thread::sleep(FRAME);
-                let Some(overlay) = weak.upgrade() else { return };
-                if !overlay.tick() {
-                    return;
-                }
-            })
-            .expect("overlay thread");
+        std::thread::Builder::new().name("overlay-tick".into()).spawn(move || run(&shared, &weak)).expect("overlay thread");
         overlay
     }
 
-    /// Animate while listening or working; hide when a final message is due. False once stopped.
-    fn tick(&self) -> bool {
-        let redraw = {
-            let mut s = self.state.lock().unwrap();
-            if s.stopped {
-                return false;
-            }
-            let due = s.until.is_some_and(|u| Instant::now() >= u);
-            if due {
-                s.kind = None;
-                s.until = None;
-            }
-            let moving = matches!(s.kind.as_deref(), Some("listening" | "working"));
-            s.phase += 1;
-            due || moving
-        };
-        if redraw {
-            self.draw();
-        }
-        true
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.shared.0.lock().unwrap()
     }
 
     pub fn show(&self, kind: &str, text: &str, hide_after: Option<f64>, detail: &str) {
         {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state();
             if kind == "listening" && s.kind.as_deref() != Some("listening") {
                 s.levels.clear();
             }
@@ -127,11 +113,12 @@ impl Overlay {
             s.detail = detail.to_string();
             s.until = hide_after.map(|h| Instant::now() + Duration::from_secs_f64(h));
         }
+        self.shared.1.notify_all();
         self.draw();
     }
 
     pub fn level(&self, rms: f32) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state();
         if s.levels.len() == BARS {
             s.levels.pop_front();
         }
@@ -139,20 +126,35 @@ impl Overlay {
     }
 
     pub fn hide(&self) {
-        self.state.lock().unwrap().kind = None;
+        {
+            let mut s = self.state();
+            s.kind = None;
+            s.until = None;
+        }
         self.draw();
     }
 
     pub fn stop(&self) {
-        self.state.lock().unwrap().stopped = true;
+        self.end();
         let _one = self.painting.lock().unwrap();
         self.painter.paint(None);
         self.painter.stop();
     }
 
+    /// The tick thread ends, and nothing is painted any more.
+    fn end(&self) {
+        {
+            let mut s = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+            s.stopped = true;
+            s.kind = None;
+            s.shown = false;
+        }
+        self.shared.1.notify_all();
+    }
+
     fn look(&self) -> Option<Look> {
-        let s = self.state.lock().unwrap();
-        let kind = s.kind.clone()?;
+        let s = self.state();
+        let kind = s.kind.clone().filter(|_| !s.stopped)?;
         // a passing message counts nothing
         let counting = (kind == "listening" || kind == "working") && s.until.is_none();
         let detail = if counting {
@@ -166,16 +168,15 @@ impl Overlay {
     fn draw(&self) {
         let _one = self.painting.lock().unwrap();
         let look = self.look();
-        let shown = self.state.lock().unwrap().shown;
+        let shown = std::mem::replace(&mut self.state().shown, look.is_some());
         if look.is_some() || shown {
-            self.state.lock().unwrap().shown = look.is_some();
             self.painter.paint(look);
         }
     }
 
     /// Follow the app's dictation events, and say when a call looks over.
     pub fn on_event(&self, event: &Value, enabled: bool) {
-        let kind = self.state.lock().unwrap().kind.clone();
+        let kind = self.state().kind.clone();
         let busy = matches!(kind.as_deref(), Some("listening" | "working"));
         if event["type"] == "call_over" && !busy {
             if event["stopped"].as_bool().unwrap_or(false) {
@@ -218,6 +219,46 @@ impl Overlay {
                 }
             }
         }
+    }
+}
+
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        self.end(); // its thread waits for a word
+    }
+}
+
+/// The tick thread: animate while listening or working, hide a passing message when it is
+/// due, and sleep the rest of the time (most of the day).
+fn run(shared: &Shared, overlay: &Weak<Overlay>) {
+    let (state, changed) = &**shared;
+    let mut frame = Instant::now();
+    loop {
+        {
+            let mut s = state.lock().unwrap();
+            loop {
+                if s.stopped {
+                    return;
+                }
+                let now = Instant::now();
+                match s.next(frame) {
+                    Some(at) if at <= now => break,
+                    Some(at) => s = changed.wait_timeout(s, at - now).unwrap().0,
+                    None => {
+                        s = changed.wait(s).unwrap();
+                        frame = Instant::now() + FRAME; // what woke it has been drawn
+                    }
+                }
+            }
+            if s.until.is_some_and(|until| Instant::now() >= until) {
+                s.kind = None;
+                s.until = None;
+            }
+            s.phase += 1;
+        }
+        frame = Instant::now() + FRAME;
+        let Some(overlay) = overlay.upgrade() else { return };
+        overlay.draw();
     }
 }
 
@@ -289,5 +330,46 @@ mod tests {
         overlay.on_event(&json!({"type": "dictation", "state": "listening"}), false);
         assert_eq!(*seen.lock().unwrap().last().unwrap(), None);
         overlay.stop();
+    }
+
+    #[test]
+    fn it_ticks_only_while_something_moves() {
+        let now = Instant::now();
+        let frame = now + FRAME;
+        let state = |kind: Option<&str>, until| State { kind: kind.map(str::to_string), until, ..Default::default() };
+        assert_eq!(state(None, None).next(frame), None);
+        assert_eq!(state(Some("listening"), None).next(frame), Some(frame));
+        let until = now + Duration::from_secs(3);
+        assert_eq!(state(Some("done"), Some(until)).next(frame), Some(until), "one wait, no frames");
+        assert_eq!(state(Some("working"), Some(until)).next(frame), Some(frame));
+        assert_eq!(state(Some("working"), Some(now)).next(frame), Some(now));
+    }
+
+    #[test]
+    fn it_moves_passes_and_ends() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let overlay = Overlay::new(Box::new(Seen(seen.clone())));
+        let count = || seen.lock().unwrap().len();
+        std::thread::sleep(3 * FRAME);
+        assert_eq!(count(), 0, "no pill: nothing to draw");
+        overlay.show("listening", "Listening", None, "");
+        let until = Instant::now() + Duration::from_secs(5);
+        while count() < 4 && Instant::now() < until {
+            std::thread::sleep(FRAME / 4);
+        }
+        assert!(count() >= 4, "the bars and the seconds move");
+        overlay.show("done", "Pasted", Some(0.2), "");
+        while seen.lock().unwrap().last() != Some(&None) && Instant::now() < until {
+            std::thread::sleep(FRAME / 4);
+        }
+        assert_eq!(seen.lock().unwrap().last(), Some(&None), "a passing message goes by itself");
+
+        // the thread neither keeps the overlay nor outlives it
+        let shared = Arc::downgrade(&overlay.shared);
+        drop(overlay);
+        while shared.strong_count() > 0 && Instant::now() < until {
+            std::thread::sleep(FRAME / 4);
+        }
+        assert_eq!(shared.strong_count(), 0);
     }
 }

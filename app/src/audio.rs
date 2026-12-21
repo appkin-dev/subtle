@@ -49,6 +49,19 @@ pub fn list_devices() -> Result<(Vec<Device>, Option<String>, Option<String>), S
     }
 }
 
+/// The default microphone's index now. Quick, where listing every device is not: dictation
+/// asks at each press.
+pub fn default_mic() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::pulse::default_mic()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cpal_devices::default_mic()
+    }
+}
+
 /// Interleaved f32 at any rate/channels -> 16 kHz mono, chunk by chunk.
 pub struct Downmixer {
     channels: usize,
@@ -359,6 +372,10 @@ pub mod cpal_devices {
         device.id().ok().map(|id| id.to_string())
     }
 
+    pub fn default_mic() -> Option<String> {
+        host().default_input_device().and_then(|d| id(&d)).map(|id| format!("in:{id}"))
+    }
+
     pub fn list() -> Result<(Vec<Device>, Option<String>, Option<String>), String> {
         let host = host();
         let mut devices = Vec::new();
@@ -380,15 +397,16 @@ pub mod cpal_devices {
                 });
             }
         }
-        let wanted = host.default_input_device().and_then(|d| id(&d));
+        let wanted = default_mic();
         let mut default_mic = None;
         for device in host.input_devices().map_err(|e| e.to_string())? {
             let (Some(index), Ok(config)) = (id(&device), device.default_input_config()) else { continue };
-            if wanted.as_deref() == Some(index.as_str()) {
-                default_mic = Some(format!("in:{index}"));
+            let index = format!("in:{index}");
+            if wanted.as_ref() == Some(&index) {
+                default_mic = Some(index.clone());
             }
             devices.push(Device {
-                index: format!("in:{index}"),
+                index,
                 name: device.to_string(),
                 loopback: false,
                 channels: config.channels(),
@@ -401,12 +419,11 @@ pub mod cpal_devices {
     }
 
     fn find(device: &Device) -> Result<(cpal::Device, cpal::SupportedStreamConfig), String> {
-        let host = host();
         let (kind, wanted) = device.index.split_once(':').unwrap_or(("in", &device.index));
-        let list = if kind == "out" { host.output_devices() } else { host.input_devices() };
-        let found = list
-            .map_err(|e| e.to_string())?
-            .find(|d| id(d).as_deref() == Some(wanted))
+        let found = wanted
+            .parse::<cpal::DeviceId>()
+            .ok()
+            .and_then(|id| host().device_by_id(&id))
             .ok_or_else(|| format!("{} is not connected", device.label()))?;
         let config = if kind == "out" { found.default_output_config() } else { found.default_input_config() };
         Ok((found, config.map_err(|e| format!("{}: {e}", device.label()))?))

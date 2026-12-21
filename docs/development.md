@@ -28,7 +28,14 @@ The parts, by file (in `app/src`):
 | `notes.rs`, `replies.rs`, `writing.rs`, `dictation.rs` | notes, summaries and drafts, rewriting, dictation |
 | `hotkeys.rs`, `keys_windows.rs`, `pill_windows.rs` | Windows' keyboard hook and typing, the dictation pill |
 | `keys_other.rs`, `pill.rs`, `pulse.rs`, `capture.rs` | the same off Windows: global shortcuts, the shell's pill, PulseAudio, a Mac's tap |
+| `borrowed.rs`, `overlay.rs` | everywhere: the clipboard lent to a paste and given back, what the pill shows |
 | `store.rs`, `record.rs`, `files.rs`, `mcp.rs` | the database, recordings, files, Claude's MCP server |
+
+The window is made when it is first shown: started hidden (`--hidden`, "Start
+minimized"), Subtle runs without a webview and its processes. `show` in `shell.rs` is
+the only way to it, and makes it on a thread of its own, since on Windows a webview made
+inside an event handler never comes up. WebView2 does not notice that its window is
+hidden or minimized either: `page_seen` tells it, or the page would go on drawing.
 
 ## Building it
 
