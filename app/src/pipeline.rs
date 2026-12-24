@@ -10,7 +10,7 @@ use crate::asr::{Callbacks, Models, Role, Transcriber, PREROLL_S, SAMPLE_RATE, S
 use crate::audio::{OnPcm, Source};
 use crate::cleanup::clean;
 use crate::diarize::Diarizer;
-use crate::draft::Drafts;
+use crate::draft::{other_script, Drafts};
 use crate::languages;
 use crate::record::Recorder;
 use crate::rules::{self, Rule};
@@ -114,8 +114,8 @@ pub struct LiveSession {
     drafts: Arc<Mutex<Drafts>>,
     /// how often they may be made; None: not at all
     draft_pace: Box<dyn Fn() -> Option<Duration> + Send + Sync>,
-    /// the last line's language
-    last_lang: Mutex<Option<String>>,
+    /// the last line's text and language
+    last: Mutex<(String, Option<String>)>,
     closed: (Mutex<bool>, Condvar),
     /// when the others last spoke
     others_at: Mutex<Instant>,
@@ -222,7 +222,7 @@ impl LiveSession {
                 joiner: Mutex::new(Joiner::new(JOIN_PAUSE)),
                 drafts: Arc::default(),
                 draft_pace,
-                last_lang: Mutex::new(None),
+                last: Mutex::default(),
                 closed: (Mutex::new(false), Condvar::new()),
                 others_at: Mutex::new(Instant::now()),
                 others_said: AtomicUsize::new(0),
@@ -282,10 +282,33 @@ impl LiveSession {
         let preferred = self.asr.preferred.lock().unwrap().clone();
         let spoken = languages::spoken(language.as_deref(), &preferred);
         self.live(stretch, Some(clean(text, spoken.as_deref())));
+        self.draft();
     }
 
-    /// The live text of a stretch changed, or (None) is gone; what is being said is
-    /// translated as it grows.
+    /// Translate what is being said as it grows. Not as it becomes a line: the live text
+    /// has it twice for a moment then.
+    fn draft(&self) {
+        let translator = self.translator.lock().unwrap().clone();
+        let Some(translator) = translator else { return };
+        let target = languages::base(self.target.as_deref());
+        let chosen = self.asr.language.lock().unwrap().clone();
+        let mut drafts = self.drafts.lock().unwrap();
+        let lang = if chosen.is_some() {
+            chosen
+        } else {
+            // the last line's, unless this is plainly another
+            let (line, lang) = self.last.lock().unwrap().clone();
+            lang.filter(|_| !other_script(&line, &drafts.text()))
+        };
+        if lang.is_some() && languages::base(lang.as_deref()) == target {
+            return; // it needs none
+        }
+        if let Some(text) = drafts.due(Instant::now(), &self.draft_pace) {
+            translator.draft(&text, lang.as_deref());
+        }
+    }
+
+    /// The live text of a stretch changed, or (None) is gone.
     fn live(&self, stretch: u64, text: Option<String>) {
         let mut drafts = self.drafts.lock().unwrap();
         drafts.say(stretch, text.as_deref().unwrap_or_default());
@@ -293,15 +316,6 @@ impl LiveSession {
         (self.on_event)(text.map_or(Event::Final(stretch), |text| Event::Partial(stretch, text)));
         if silent {
             (self.on_event)(Event::Draft(String::new()));
-        }
-        let translator = self.translator.lock().unwrap().clone();
-        let Some(translator) = translator else { return };
-        let lang = self.asr.language.lock().unwrap().clone().or_else(|| self.last_lang.lock().unwrap().clone());
-        if languages::base(lang.as_deref()) == languages::base(self.target.as_deref()) {
-            return; // it needs none
-        }
-        if let Some(text) = drafts.due(Instant::now(), &self.draft_pace) {
-            translator.draft(&text, lang.as_deref());
         }
     }
 
@@ -377,7 +391,7 @@ impl LiveSession {
                 (self.on_event)(Event::Error(format!("Not saved to History: {e}")));
             }
         }
-        *self.last_lang.lock().unwrap() = lang.map(str::to_string);
+        *self.last.lock().unwrap() = (text.to_string(), lang.map(str::to_string));
         {
             let mut drafts = self.drafts.lock().unwrap(); // held: a draft that comes now is of what follows
             let draft = drafts.take(text);

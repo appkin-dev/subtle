@@ -64,9 +64,9 @@ pub fn model() -> &'static Spec {
 /// high) and two short ones, a line to translate and a round of the live summary, say.
 /// Requests that overflow it while they run all fail, not the last one alone.
 const CONTEXT: u32 = 16384;
-/// Two lines are translated at once (translate.rs), and neither waits behind notes or the
-/// live summary. In one pool a slot takes no memory of its own.
-const SLOTS: u32 = 3;
+/// Two lines and a draft are translated at once (translate.rs), and none waits behind notes
+/// or the live summary. In one pool a slot takes no memory of its own.
+const SLOTS: u32 = 4;
 /// loading 5 GB from a slow disk
 const START_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -536,12 +536,13 @@ fn serve(stops: u64, exe: &Path, file: &Path, cpu: Option<String>) -> Result<(),
 }
 
 /// How often what is still being said may be translated: a graphics card here is free, a
-/// request elsewhere counts against a plan or costs money.
+/// request elsewhere counts against a plan or costs money. None: not at all, where a line
+/// would wait for the draft.
 const DRAFTS_LOCAL: Duration = Duration::from_secs(1);
 const DRAFTS_REMOTE: Duration = Duration::from_secs(3);
 
 pub fn draft_pace() -> Option<Duration> {
-    chosen().then(|| if local() { DRAFTS_LOCAL } else { DRAFTS_REMOTE })
+    (chosen() && crate::translate::at_once() > 1).then(|| if local() { DRAFTS_LOCAL } else { DRAFTS_REMOTE })
 }
 
 /// A CLI that answers may be asked soon, `at_once` requests together: have it started.

@@ -223,8 +223,8 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s) or to
 - **Speakers.** Nemotron 3 Diarization follows the meeting as it goes and
   remembers every voice it has heard, up to 8: a speaker has one number for the
   whole meeting, and a label once given does not change. On a graphics card it
-  comes about a second after the voice; on the processor, which cannot do that
-  as people speak, about 30 s after. On three real meetings of 13 to 15 minutes
+  comes about a second after the voice; on the processor or a slow graphics card,
+  which cannot do that as people speak, about 30 s after. On three real meetings of 13 to 15 minutes
   84–97% of the speech got the speaker that the same model gives it when it has
   the whole recording (nobody checked either by ear). A line whose voice is not
   known (yet) says "Speaker ?".
@@ -280,7 +280,8 @@ start translating even if the local model has been unloaded.
 the live text. It is on by itself with Gemma on a graphics card. With an API, a CLI
 or Gemma on the processor it is off until you turn it on: a draft is one more
 request, every 3 seconds of speech at most (every second with Gemma), and counts
-toward the usual charges or plan limits.
+toward the usual charges or plan limits. With an API server on your own computer
+there are none: a line would have to wait for them.
 
 Open **Settings → Meeting summary and replies** to choose **Live summary**
 and **Suggest replies** separately.

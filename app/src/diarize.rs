@@ -25,6 +25,11 @@ const PIECE: usize = 10 * SAMPLE_RATE;
 const KEEP: usize = 120 * SAMPLE_RATE;
 /// recognition that does not keep up goes first, but no longer than this
 const MAX_WAIT: Duration = Duration::from_secs(60);
+/// With a sentence waiting and no audio for two STEPs (nothing plays, and no mic keeps time)
+/// the model gets silence in pieces of this, or it would not come past the sentence...
+const QUIET: usize = 5 * SAMPLE_RATE;
+/// ...at most this many: more than it is ever behind the voice.
+const QUIETS: usize = 8;
 /// a sentence the model hears nobody in ("Mm.") is of who speaks this near it
 const NEAR: i64 = SR;
 /// this much speech tells whose it is
@@ -84,9 +89,31 @@ fn options(preset: Nemotron3DiarPreset) -> DiarizeOptions {
 
 /// On a graphics card a label comes a second after the voice. On the processor that takes
 /// two threads all their time (measured: 0.9 s of work a second), and 30 s behind the voice
-/// a twentieth of it.
-fn live_preset(backend: &str) -> Nemotron3DiarPreset {
-    if backend.to_lowercase().starts_with("cpu") { Nemotron3DiarPreset::VeryHighLatency } else { Nemotron3DiarPreset::LowLatency }
+/// a twentieth of it: so there, and on a graphics card that is as slow.
+fn live_preset(session: &mut DiarizeSession, backend: &str) -> Result<Nemotron3DiarPreset, String> {
+    if backend.to_lowercase().starts_with("cpu") {
+        return Ok(Nemotron3DiarPreset::VeryHighLatency);
+    }
+    let mut stream = session.stream(&options(Nemotron3DiarPreset::LowLatency)).map_err(|e| e.to_string())?;
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        let begun = Instant::now();
+        stream.feed(&[0.0; SAMPLE_RATE]).map_err(|e| e.to_string())?;
+        took.push(begun.elapsed());
+    }
+    Ok(if keeps_up(took) { Nemotron3DiarPreset::LowLatency } else { Nemotron3DiarPreset::VeryHighLatency })
+}
+
+/// Seconds of audio that `took` this long each leave time for recognition. By the middle
+/// one: the first on a cold graphics card take far longer.
+fn keeps_up(mut took: Vec<Duration>) -> bool {
+    took.sort();
+    took[took.len() / 2] < Duration::from_millis(500)
+}
+
+/// Where in the audio the model's `t` is, with the silence `added`: (from, length), in its time.
+fn heard_at(t: i64, added: &[(i64, i64)]) -> i64 {
+    t - added.iter().map(|(from, length)| (t - from).clamp(0, *length)).sum::<i64>()
 }
 
 fn session(model: &Model, share: Share) -> Result<DiarizeSession, String> {
@@ -95,10 +122,9 @@ fn session(model: &Model, share: Share) -> Result<DiarizeSession, String> {
     model.diarize_session_with(&options).map_err(|e| e.to_string())
 }
 
-/// What the model has said so far, `skipped` samples into the timeline, by start.
-fn turns(update: &DiarizeUpdate, skipped: i64) -> Vec<Turn> {
-    let mut turns: Vec<Turn> =
-        update.segments.iter().map(|s| (skipped + s.t0_ms * 16, skipped + s.t1_ms * 16, s.speaker_id as i64)).collect();
+/// What the model has said so far, by start; `at`: its time on the timeline.
+fn turns(update: &DiarizeUpdate, at: &dyn Fn(i64) -> i64) -> Vec<Turn> {
+    let mut turns: Vec<Turn> = update.segments.iter().map(|s| (at(s.t0_ms * 16), at(s.t1_ms * 16), s.speaker_id as i64)).collect();
     turns.sort();
     turns
 }
@@ -112,7 +138,7 @@ pub fn recording(model: &Model, pcm: &[f32], progress: &dyn Fn(f64)) -> Result<V
         stream.feed(piece).map_err(|e| e.to_string())?;
         progress((i + 1) as f64 / pieces as f64);
     }
-    Ok(turns(&stream.flush().map_err(|e| e.to_string())?, 0))
+    Ok(turns(&stream.flush().map_err(|e| e.to_string())?, &|t| t))
 }
 
 impl Diarizer {
@@ -205,7 +231,8 @@ impl Diarizer {
         }
         let model = (self.model)()?;
         let mut session = session(&model, Share::Diar)?;
-        let mut stream = session.stream(&options(live_preset(&model.backend()))).map_err(|e| e.to_string())?;
+        let preset = live_preset(&mut session, &model.backend())?;
+        let mut stream = session.stream(&options(preset)).map_err(|e| e.to_string())?;
         let skipped = {
             let mut fed = self.fed.lock().unwrap();
             fed.begun = true;
@@ -213,6 +240,12 @@ impl Diarizer {
         };
         let mut numbers = Numbers::default();
         let mut last = Instant::now();
+        // what the model got, where the audio in it ends, and the silence of ours in it
+        let (mut given, mut real, mut added) = (0, 0, Vec::new());
+        // rounds without audio, and the pieces of silence given in them
+        let (mut empty, mut quiets) = (0, 0);
+        // how far the model is
+        let mut heard = 0;
         loop {
             let stop = self.rest();
             if !stop && (self.behind)() && last.elapsed() < MAX_WAIT {
@@ -222,22 +255,48 @@ impl Diarizer {
             let fresh = std::mem::take(&mut self.fed.lock().unwrap().fresh);
             for piece in fresh.chunks(PIECE) {
                 let update = stream.feed(piece).map_err(|e| e.to_string())?;
-                self.label(turns(&update, skipped), skipped + update.processed_ms * 16, &mut numbers);
+                given += piece.len() as i64;
+                let at = |t| skipped + heard_at(t, &added);
+                heard = at(update.processed_ms * 16);
+                self.label(turns(&update, &at), heard, &mut numbers);
             }
             if stop {
                 let update = stream.flush().map_err(|e| e.to_string())?;
                 // the last word's time can round past the audio's end: all that is left is labelled
-                self.label(turns(&update, skipped), i64::MAX, &mut numbers);
+                self.label(turns(&update, &|t| skipped + heard_at(t, &added)), i64::MAX, &mut numbers);
                 return Ok(());
+            }
+            if !fresh.is_empty() {
+                (real, empty, quiets) = (given, 0, 0);
+                continue;
+            }
+            empty += 1;
+            if empty < 2 {
+                continue;
+            }
+            // a sentence can also come once the model is past it: the final pass was slow
+            let known = self.fed.lock().unwrap().turns.clone();
+            self.label(known, heard, &mut numbers);
+            while quiets < QUIETS && !self.fed.lock().unwrap().sentences.is_empty() {
+                quiets += 1;
+                let update = stream.feed(&[0.0; QUIET]).map_err(|e| e.to_string())?;
+                added.push((given, QUIET as i64));
+                given += QUIET as i64;
+                let (at, done) = (|t| skipped + heard_at(t, &added), update.processed_ms * 16);
+                // past all there is: nothing more comes near the last sentence
+                heard = if done >= real + NEAR { i64::MAX } else { at(done) };
+                self.label(turns(&update, &at), heard, &mut numbers);
             }
         }
     }
 
-    /// Label the sentences that ended by `heard`.
+    /// Label the sentences that ended by `heard`: one nobody is heard in once who speaks
+    /// right after it is known too.
     fn label(&self, turns: Vec<Turn>, heard: i64, numbers: &mut Numbers) {
         let mut fed = self.fed.lock().unwrap();
         fed.turns = turns;
-        let ready: Vec<(i64, (i64, i64))> = fed.sentences.iter().filter(|(_, s)| s.1 <= heard).map(|(id, s)| (*id, *s)).collect();
+        let known = |a: i64, b: i64| b <= heard && (b + NEAR <= heard || !talk(&fed.turns, a, b).is_empty());
+        let ready: Vec<(i64, (i64, i64))> = fed.sentences.iter().filter(|(_, s)| known(s.0, s.1)).map(|(id, s)| (*id, *s)).collect();
         let mut said = Vec::new();
         for (id, (start, end)) in ready {
             fed.sentences.remove(&id);
@@ -336,6 +395,26 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_nobody_is_heard_in_waits_for_who_speaks_next() {
+        let (d, said) = diarizer();
+        let mut numbers = Numbers::default();
+        let (a, b) = (2 * SR, 2 * SR + SR / 4);
+        d.add(1, a, b);
+        let before = (0, a - SR * 9 / 10, 1);
+        d.label(vec![before], b, &mut numbers);
+        assert!(said.lock().unwrap().is_empty());
+        d.label(vec![before, (b + SR / 5, 4 * SR, 2)], 4 * SR, &mut numbers);
+        assert_eq!(*said.lock().unwrap(), [(1, 1)]);
+        assert_eq!(numbers.of(2), 1, "the one who went on");
+    }
+
+    #[test]
+    fn silence_of_ours_does_not_move_the_audio() {
+        let added = [(100, 50), (150, 50), (300, 10)];
+        assert_eq!([99, 100, 120, 200, 299, 305, 320].map(|t| heard_at(t, &added)), [99, 100, 100, 100, 199, 200, 210]);
+    }
+
+    #[test]
     fn audio_nobody_needs_yet_is_not_kept_for_ever() {
         let (d, _) = diarizer();
         for _ in 0..2 * KEEP / SAMPLE_RATE + 1 {
@@ -359,8 +438,9 @@ mod tests {
     }
 
     #[test]
-    fn the_processor_gets_the_preset_it_can_keep_up_with() {
-        assert!(matches!(live_preset("CPU"), Nemotron3DiarPreset::VeryHighLatency));
-        assert!(matches!(live_preset("Vulkan0"), Nemotron3DiarPreset::LowLatency));
+    fn a_cold_graphics_card_is_not_a_slow_one() {
+        let ms = |all: [u64; 5]| keeps_up(all.map(Duration::from_millis).to_vec());
+        assert!(ms([3000, 900, 20, 21, 20]));
+        assert!(!ms([3000, 900, 800, 700, 900]));
     }
 }

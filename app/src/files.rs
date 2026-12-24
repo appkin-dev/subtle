@@ -254,6 +254,9 @@ pub fn transcribe_file(job: Job, emit: Emit) -> Result<(), String> {
     let spans = stretches(&job.models, &pcm)?;
     let pcm = level(pcm, &spans);
 
+    // the speech model first, as in a meeting: the language model may take the rest of the graphics card's memory
+    job.models.get(Role::Final)?;
+
     let language = languages::spoken(job.language.as_deref(), &job.preferred);
     let final_name = catalog_name(&job.models.final_id);
     let path_text = job.path.to_string_lossy().to_string();

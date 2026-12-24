@@ -45,7 +45,8 @@ const CUT_WITHIN_S: f64 = 3.0;
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// ...or less: its looks take a tenth of the time...
 const LOOK_REST: u32 = 10;
-/// ...but one slow look (a new length of audio on a cold graphics card) does not end them.
+/// ...but one slow look (a new length of audio on a cold graphics card) does not end them:
+/// this at most, twice as much after each slow one that follows.
 const LOOK_REST_MAX: Duration = Duration::from_secs(4);
 /// A sentence has ended there if this much more was said after it: a model closes with a
 /// full stop whatever it hears last.
@@ -821,7 +822,10 @@ impl Said {
         let to = (self.to - base).clamp(0, own + SAMPLE_RATE as i64);
         let first = words.iter().find(|(_, a, b)| (a + b) / 2 >= to);
         // the model times a word a little differently each time
-        match first.filter(|(word, a, _)| *a < to && bare(word) == self.word) {
+        let same = first.filter(|(word, a, _)| *a < to && bare(word) == self.word);
+        // "Yeah. Yeah, let's": heard twice, the second one is new
+        let twice = words.iter().rfind(|(_, a, b)| (a + b) / 2 < to).is_some_and(|(word, ..)| bare(word) == self.word);
+        match same.filter(|_| !twice) {
             Some((_, a, b)) => (a + b) / 2 + 1,
             None => to,
         }
@@ -879,6 +883,8 @@ struct Looks {
     from: Option<Instant>,
     /// one is under way
     running: bool,
+    /// slow ones in a row
+    slow: u32,
     /// a sentence's end it found: the stretch, how far into it, and what was said by then
     found: Option<(u64, i64, Vec<Sentence>)>,
 }
@@ -955,7 +961,9 @@ impl FinalPass {
         let found = ready.and_then(|(model, session)| hear(session, model, &job.heard, job.lang.as_deref(), &self.vocabulary, job.start, &[], said).ok());
         let mut looks = self.looks.lock().unwrap();
         looks.running = false;
-        looks.from = Some(Instant::now() + (begun.elapsed() * LOOK_REST).clamp(LOOK_EVERY, LOOK_REST_MAX));
+        let (rest, slow) = look_rest(begun.elapsed(), looks.slow);
+        looks.slow = slow;
+        looks.from = Some(Instant::now() + rest);
         looks.found = found.and_then(|mut found| {
             let (at, n) = ended(&found, job.start, &job.heard.pcm[job.heard.own.clone()])?;
             found.truncate(n);
@@ -1042,6 +1050,13 @@ impl FinalPass {
             }
         }
     }
+}
+
+/// How long to rest after a look that `took` this long, `slow` ones having come right
+/// before it, and how many have now.
+fn look_rest(took: Duration, slow: u32) -> (Duration, u32) {
+    let (rest, most) = (took * LOOK_REST, LOOK_REST_MAX * (1 << slow.min(8)));
+    (rest.clamp(LOOK_EVERY, most), if rest > LOOK_REST_MAX { slow + 1 } else { 0 })
 }
 
 /// The last sentence that enough was said after, if there is one: how far into `pcm`, which
@@ -1291,6 +1306,19 @@ mod tests {
         assert_eq!(left(said(320, "well.")), "apart", "the same word, timed later");
         assert_eq!(left(said(320, "fine.")), "well, apart");
         assert_eq!(left(said(200, "as")), "well, apart", "missed before the cut");
+        let words: Vec<(String, i64, i64)> =
+            [("Yeah.", 100, 300), ("Yeah,", 310, 500), ("ship", 500, 700)].map(|(w, a, b)| (w.to_string(), a, b)).to_vec();
+        let rest = said(320, "yeah.").rest(&words, 0, 300);
+        assert_eq!(segmenter::within("Yeah. Yeah, ship", &words, rest, 1000).0, "Yeah, ship", "said twice indeed");
+    }
+
+    #[test]
+    fn a_slow_computer_rests_from_looking() {
+        let s = Duration::from_secs;
+        assert_eq!(look_rest(Duration::from_millis(20), 3), (LOOK_EVERY, 0));
+        assert_eq!(look_rest(s(3), 0), (s(4), 1), "it may be the cold start");
+        assert_eq!(look_rest(s(3), 1), (s(8), 2));
+        assert_eq!(look_rest(s(3), 5), (s(30), 6));
     }
 
     #[test]

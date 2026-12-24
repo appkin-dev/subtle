@@ -143,7 +143,7 @@ const WORKERS: usize = 4;
 /// How many lines are translated at once: at a turn every few seconds one is enough, but
 /// fast talk, a slow model and a file make a queue. An API takes them side by side, but a
 /// server on this computer may answer one by one, and the time of the others would run out
-/// in its queue. The local model has a slot more than this, for a summary or a dictation
+/// in its queue. The local model has slots for a draft and for a summary or a dictation too
 /// (on the processor too two lines at once are done 40% sooner than one by one); a CLI is
 /// a process of ~155 MB each.
 pub fn at_once() -> usize {
@@ -264,6 +264,7 @@ impl Translator {
         }
         q.earlier.push_back(text.to_string());
         q.submitted += 1;
+        q.draft = None; // of this line, or it comes again
         q.jobs.push_back(Job { id, text: text.to_string(), lang: lang.map(str::to_string), context });
         drop(q);
         self.shared.changed.notify_all();
@@ -297,18 +298,18 @@ impl Translator {
         let (mut told, mut asked, mut moved) = (None, 0, Instant::now());
         loop {
             let ended = self.threads.lock().unwrap().iter().all(JoinHandle::is_finished);
-            let (done, of) = {
+            let (done, of, all) = {
                 let q = self.shared.queue();
                 if q.asked != asked || !q.ready {
                     (asked, moved) = (q.asked, Instant::now());
                 }
-                (q.done, q.submitted)
+                (q.done, q.submitted, q.closed && q.done == q.submitted) // a draft is not waited for
             };
             if told != Some(done) {
                 told = Some(done);
                 progress(done, of);
             }
-            if ended || until.is_some_and(|u| Instant::now() >= u) || moved.elapsed() >= stall {
+            if ended || all || until.is_some_and(|u| Instant::now() >= u) || moved.elapsed() >= stall {
                 return of - done;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -355,9 +356,13 @@ impl Shared {
     /// What cannot be translated now is not reported: its line will say.
     fn draft(&self, job: &Job) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.request)(job, &[])));
-        self.queue().drafting = false;
+        let closed = {
+            let mut q = self.queue();
+            q.drafting = false;
+            q.closed
+        };
         self.changed.notify_all();
-        if let (Ok(Ok(text)), Some(on_draft)) = (result, &self.on_draft) {
+        if let (Ok(Ok(text)), Some(on_draft), false) = (result, &self.on_draft, closed) {
             if !same(&job.text, &text) {
                 on_draft(&job.text, &text);
             }
@@ -553,6 +558,29 @@ mod tests {
         assert_eq!(*drafts.lock().unwrap(), [("и вот мы здесь".to_string(), "translated".to_string())]);
         assert_eq!(asked.lock().unwrap().last().map(String::as_str), Some("и вот мы здесь"));
         assert_eq!(asked.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_end_does_not_wait_for_a_draft() {
+        let t = Translator::with(
+            "en",
+            Box::new(|_, _, _| {}),
+            Some(Box::new(|_, _| panic!("too late"))),
+            Arc::new(|| {}),
+            false,
+            Box::new(|_, _| {
+                std::thread::sleep(Duration::from_secs(1));
+                Ok("translated".into())
+            }),
+        );
+        t.draft("и вот", None);
+        while !t.shared.queue().drafting {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        t.close();
+        let begun = Instant::now();
+        t.join(Duration::from_secs(5));
+        assert!(begun.elapsed() < Duration::from_millis(500));
     }
 
     #[test]

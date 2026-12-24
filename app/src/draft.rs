@@ -1,5 +1,6 @@
 //! Translating what is still being said: a draft under the live text, until its lines are out
 //! and translated for good. A sentence of 15 s is then read while it is spoken.
+//! A word here is a character in a script written without spaces.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -39,7 +40,7 @@ impl Drafts {
         }
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         self.said.values().map(String::as_str).collect::<Vec<_>>().join(" ")
     }
 
@@ -47,9 +48,9 @@ impl Drafts {
     /// drafts are off) has passed since the last time.
     pub fn due(&mut self, now: Instant, pace: &dyn Fn() -> Option<Duration>) -> Option<String> {
         let text = self.text();
-        let words = text.split_whitespace().count();
-        let known = if begins_alike(&self.asked, &text) { self.asked.split_whitespace().count() } else { 0 };
-        if words < MIN_WORDS || words < known + NEW_WORDS {
+        let count = words(&text).len();
+        let known = if begins_alike(&self.asked, &text) { words(&self.asked).len() } else { 0 };
+        if count < MIN_WORDS || count < known + NEW_WORDS {
             return None;
         }
         let pace = pace()?;
@@ -64,7 +65,7 @@ impl Drafts {
     /// The translation of `source` came: whether it is to be shown, which it is not once
     /// that text has become a line (the live text may still show it for a moment).
     pub fn came(&mut self, source: &str, translation: &str) -> bool {
-        let current = begins_alike(source, &self.text()) && !begins_alike(source, &self.line);
+        let current = begins_alike(source, &self.text()) && !is_of(source, &self.line);
         if current {
             self.shown = Some((source.to_string(), translation.to_string()));
         }
@@ -76,9 +77,7 @@ impl Drafts {
     pub fn take(&mut self, line: &str) -> Option<String> {
         self.asked.clear();
         self.line = line.to_string();
-        let words = |text: &str| text.split_whitespace().count();
-        let of_it = |source: &str| begins_alike(source, line) && words(source) < words(line) + MORE_WORDS;
-        self.shown.take().filter(|(source, _)| of_it(source)).map(|(_, translation)| translation)
+        self.shown.take().filter(|(source, _)| is_of(source, line)).map(|(_, translation)| translation)
     }
 
     /// Nothing is being said any more: whether a draft was shown.
@@ -87,14 +86,50 @@ impl Drafts {
     }
 }
 
+/// The live text `source` is of `line`, and not of more.
+fn is_of(source: &str, line: &str) -> bool {
+    begins_alike(source, line) && words(source).len() < words(line).len() + MORE_WORDS
+}
+
 /// The live model and the final one write the same speech a little differently.
 fn begins_alike(a: &str, b: &str) -> bool {
-    let beginning = |text: &str, n: usize| {
-        let letters = |w: &str| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-        text.split_whitespace().map(letters).filter(|w| !w.is_empty()).take(n).collect::<Vec<_>>()
+    let (a, b) = (words(a), words(b));
+    let n = BEGINNING.min(a.len()).min(b.len());
+    n > 0 && difflib::ratio(&a[..n].join(" "), &b[..n].join(" ")) >= 0.6
+}
+
+fn words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for word in text.split_whitespace() {
+        let mut open = String::new();
+        for c in word.chars().filter(|c| c.is_alphanumeric()) {
+            if unspaced(c) {
+                words.extend((!open.is_empty()).then(|| std::mem::take(&mut open)));
+                words.push(c.to_string());
+            } else {
+                open.extend(c.to_lowercase());
+            }
+        }
+        words.extend((!open.is_empty()).then_some(open));
+    }
+    words
+}
+
+/// Of a script written without spaces: Chinese, Japanese, Thai.
+fn unspaced(c: char) -> bool {
+    matches!(c, '\u{0e00}'..='\u{0e7f}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+}
+
+/// Two texts are of languages written differently, so of different ones (English after a
+/// line in Russian; not English after German).
+pub fn other_script(a: &str, b: &str) -> bool {
+    let script = |text: &str| {
+        let of = |c: char| if unspaced(c) { 0 } else if (c as u32) < 0x250 { 1 } else { (c as u32) >> 8 };
+        let mut count = BTreeMap::new();
+        text.chars().filter(|c| c.is_alphabetic()).for_each(|c| *count.entry(of(c)).or_insert(0) += 1);
+        count.into_iter().max_by_key(|(_, n)| *n).map(|(script, _)| script)
     };
-    let n = beginning(a, BEGINNING).len().min(beginning(b, BEGINNING).len());
-    n > 0 && difflib::ratio(&beginning(a, n).join(" "), &beginning(b, n).join(" ")) >= 0.6
+    script(a).zip(script(b)).is_some_and(|(a, b)| a != b)
 }
 
 #[cfg(test)]
@@ -121,6 +156,25 @@ mod tests {
         d.say(0, "So I think we should wait for the");
         d.say(2, "release on Friday");
         assert_eq!(d.due(at(4), &pace).as_deref(), Some("So I think we should wait for the release on Friday"));
+    }
+
+    #[test]
+    fn a_language_without_spaces_has_drafts_too() {
+        let mut d = Drafts::default();
+        d.say(1, "リリースは金曜日に");
+        assert!(d.due(Instant::now(), &|| Some(Duration::ZERO)).is_some());
+        assert_eq!(words("PR を見た。OK"), ["pr", "を", "見", "た", "ok"]);
+        assert!(other_script("Да, давайте.", "Yes, let's do it"));
+        assert!(!other_script("Ja, gern.", "Yes, let's do it"));
+        assert!(!other_script("Да", "..."));
+    }
+
+    #[test]
+    fn a_short_line_does_not_silence_the_next_one() {
+        let mut d = Drafts::default();
+        d.take("Yeah.");
+        d.say(2, "Yeah, I think we should move the release");
+        assert!(d.came("Yeah, I think we should", "Да, думаю, нам стоит"));
     }
 
     #[test]
