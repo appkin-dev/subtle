@@ -188,7 +188,7 @@ dictation outside the editor.
 ## How it works
 
 ```
-audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
+audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s) or to a sentence's end
            │
            ├─► Nemotron 3.5 Streaming ─► live preview while the person speaks
            │
@@ -204,6 +204,14 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
   actual price was 80k" where Nemotron wrote "one hundred K butal privacy
   eighty K". Qwen3-ASR 1.7B is more accurate still and follows the vocabulary
   ("Gemini or Claude"), but slower. Models are switched on the **Models** page.
+- **No waiting for a pause.** People go on for many sentences without one. While
+  somebody speaks, the final model looks at the chunk so far (twice a second on a
+  graphics card, at most a tenth of its time on a slow one), and as soon as a
+  sentence in it has ended the chunk is cut there. On two recorded meetings 90% of
+  the lines were out within 2.9 s of their end instead of 5.2 s. Around a cut the
+  model hears 4 s before it and 1 s after it as well, so the text is no worse for
+  it: compared with one pass over the whole recording, 23% of the words differ
+  instead of 26%.
 - **Loudness.** Meeting audio is often quiet, and the models' accuracy drops
   sharply on quiet speech. So the speech level is raised to −26 dBFS (at most
   +34 dB), separately for the meeting audio and the microphone. From a 7.1

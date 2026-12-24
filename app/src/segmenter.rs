@@ -67,6 +67,32 @@ fn split_sentences(text: &str) -> Vec<&str> {
     out
 }
 
+/// What of `text` was said within [from, to), by the times of its `words`: a word belongs
+/// where its middle is.
+pub fn within(text: &str, words: &[(String, i64, i64)], from: i64, to: i64) -> (String, Vec<(String, i64, i64)>) {
+    let (mut before, mut kept) = (0, 0); // letters
+    let mut mine = Vec::new();
+    for word in words {
+        let n = letters(&untagged(&word.0, ""));
+        let middle = (word.1 + word.2) / 2;
+        if middle < from {
+            before += n;
+        } else if middle < to {
+            kept += n;
+            mine.push(word.clone());
+        }
+    }
+    let mut seen = 0;
+    let part = untagged(text, " ")
+        .chars()
+        .filter(|c| {
+            seen += usize::from(!c.is_whitespace());
+            seen > before && seen <= before + kept
+        })
+        .collect::<String>();
+    (part.trim().to_string(), mine)
+}
+
 /// Split `text` into sentences on the timeline. `words` (text, t0, t1), in samples
 /// from the stretch's start, time them: a sentence spans the words its letters fall
 /// on. Without words each sentence gets the share of [start, end) its length takes.
@@ -209,6 +235,18 @@ mod tests {
         let out = sentences("Hello there. How are you? And then", &words, 16000, 20000, Some("en-US"));
         assert_eq!(spans(&out), w(&[("Hello there.", 16000, 16300), ("How are you?", 16500, 16900), ("And then", 17000, 17200)]));
         assert!(out.iter().all(|s| s.lang.as_deref() == Some("en-US")));
+    }
+
+    #[test]
+    fn only_what_was_said_within_it() {
+        let words = w(&[("Hello", 0, 100), ("there.", 100, 300), ("How", 500, 600), ("are", 600, 700), ("you?", 700, 900)]);
+        let text = "Hello there. How are you?";
+        assert_eq!(within(text, &words, 0, 1000), (text.to_string(), words.clone()));
+        assert_eq!(within(text, &words, 210, 660), ("How are".to_string(), words[2..4].to_vec()));
+        assert_eq!(within(text, &words, 190, 400).0, "there.");
+        assert_eq!(within(text, &words, 900, 1000), (String::new(), vec![]));
+        let words = w(&[("你", 0, 10), ("好", 10, 20), ("。", 20, 30), ("今", 40, 50), ("天", 50, 60)]);
+        assert_eq!(within("你好。今天", &words, 35, 60).0, "今天");
     }
 
     #[test]
