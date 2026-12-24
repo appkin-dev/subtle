@@ -71,7 +71,7 @@ never leaves your PC.
 ## Get it
 
 1. **[Download](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe)**
-   the installer, about 8 MB (or [the program alone](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.exe), about 28 MB, to run without installing). You need Windows 10 or 11 (64-bit). A graphics
+   the installer, about 12 MB (or [the program alone](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.exe), about 73 MB, to run without installing). You need Windows 10 or 11 (64-bit). A graphics
    card with Vulkan is recommended; without one, everything runs on the
    processor, more slowly.
 2. **Run it.** The installer isn't code-signed yet, so SmartScreen may stop

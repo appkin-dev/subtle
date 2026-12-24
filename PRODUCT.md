@@ -6,7 +6,7 @@
 
 web
 
-Subtle is one Rust program (`app/`): its core serves the interface, a web page, on 127.0.0.1, and its Tauri window shows it; the speech engine (transcribe.cpp) and the database (SQLite) are compiled in. It is a desktop app: tray, global hotkeys, autostart, installers. Windows ships first; macOS and Linux are built too (docs/development.md) and ship with the next release. The owner has a Mac and tests macOS builds by hand.
+Subtle is one Rust program (`app/`): its core serves the interface, a web page, on 127.0.0.1, and its Tauri window shows it; the speech engine (transcribe.cpp) and the database (SQLite) are compiled in. It is a desktop app: tray, global hotkeys, autostart, installers. It ships for Windows, for a Mac with Apple silicon and for Linux (docs/development.md). The owner has a Mac and tests macOS builds by hand.
 
 ## Users
 
@@ -119,8 +119,7 @@ Gemma 4 E4B in llama.cpp does translation, polishing and notes.
 - nothing under the LGPL is compiled in (files are read by symphonia, MPL-2.0; an ffmpeg the user has, on the PATH or beside the program, reads the rest), and the installers carry every notice in `legal` (`packaging/legal.sh`). The site's licences page waits in `docs/site-licenses/` until the owner publishes it.
 
 **Undecided:**
-- code signing for Windows and macOS;
-- the macOS and Linux audio and hotkey layers.
+- code signing for Windows.
 
 ## Brand Commitments
 
@@ -138,7 +137,7 @@ Gemma 4 E4B in llama.cpp does translation, polishing and notes.
   - whole-phrase translation turned 163 lines into 100 and 72 fragments into 9;
   - speaker labels match a whole-recording labelling 95–100%;
   - the dictation speed table per hardware.
-- **Screenshots.** `landing/assets/img/`: a meeting in English translated into Spanish, its notes, dictation, the Claude settings.
+- **Screenshots.** `landing/assets/img/`: a meeting in English translated into Spanish, suggested replies, a draft rewritten in English, a finished meeting's notes, the Claude settings.
 - **Absent, and not to be fabricated:** customers, testimonials, user counts, press, prices, reviews and comparison benchmarks against competitors.
 
 ## Product Principles
