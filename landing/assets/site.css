@@ -170,6 +170,8 @@ sup { font-size: .7em; line-height: 0; color: var(--faint); margin-left: 1px; }
 /* download */
 .download { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(32px, 5vw, 72px); margin-top: clamp(36px, 5vw, 56px); }
 .get { padding: 30px 28px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); align-self: start; }
+.get .btn { width: 100%; }
+.get .file + .btn { margin-top: 22px; }
 .get .file { margin-top: 14px; color: var(--faint); font-size: 14.5px; }
 .get .file code { font-size: 13px; color: var(--dim); }
 dl.req { margin: 26px 0 0; display: grid; gap: 14px; }

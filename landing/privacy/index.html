@@ -18,7 +18,7 @@
 <meta property="og:image" content="https://subtle.appkin.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Subtle: live captions, translation and dictation that stay on your PC. Beside the words, its window during a sample call, with English lines and their Spanish translations.">
+<meta property="og:image:alt" content="Subtle: live captions, translation and dictation that stay on your computer. Beside the words, its window during a sample call, with English lines and their Spanish translations.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="stylesheet" href="/assets/appkin-by.css">
@@ -44,25 +44,25 @@
   <div class="wrap">
     <div class="prose">
       <h1>Privacy</h1>
-      <p class="lead">Subtle runs on your computer and sends us nothing. Here is what it keeps on your PC, every connection it makes, what Claude can read, and what this website does.</p>
+      <p class="lead">Subtle runs on your computer and sends us nothing. Here is what it keeps there, every connection it makes, what Claude can read, and what this website does.</p>
 
-      <div class="callout"><b>In short.</b> Speech recognition always runs on your PC, and translation, polishing and notes do too unless you give Subtle your own API key for a language model provider. Your audio, transcripts, notes and dictations are not sent to us, nor to anyone else unless you add such a key, and your audio never is. There is no account, no analytics and no crash reporting. Subtle goes online to download its models, to check for updates and, only if you add a key, to the provider you chose.</div>
+      <div class="callout"><b>In short.</b> Speech recognition always runs on your computer, and translation, polishing and notes do too unless you give Subtle your own API key for a language model provider. Your audio, transcripts, notes and dictations are not sent to us, nor to anyone else unless you add such a key, and your audio never is. There is no account, no analytics and no crash reporting. Subtle goes online to download its models, to check for updates and, only if you add a key, to the provider you chose.</div>
 
       <h2 id="who">Who is responsible</h2>
       <p>Yauheni Padniuk, who publishes Subtle as Appkin, a sole proprietor registered in Poland, is responsible for the data described here. The address is in the <a href="https://appkin.dev/legal">legal notice</a>. Write to <a href="mailto:hello@appkin.dev">hello@appkin.dev</a> about anything on this page.</p>
 
       <h2 id="on-your-pc">What Subtle keeps on your computer</h2>
-      <p>Everything Subtle records and writes stays in one folder on your PC, <code>%LOCALAPPDATA%\<wbr>io.github.muspelheim.subtle</code>:</p>
+      <p>Everything Subtle records and writes stays in one folder on your computer: <code>%LOCALAPPDATA%\<wbr>io.github.muspelheim.subtle</code> on Windows, <code>~/Library/Application Support/<wbr>io.github.muspelheim.subtle</code> on a Mac, <code>~/.local/share/<wbr>io.github.muspelheim.subtle</code> on Linux. In it:</p>
       <ul>
         <li><code>subtle.db</code>: every meeting and file, with what was said, by which speaker, its translation and the search index; and the text and timings of your dictations. It is written as a meeting goes, so a crash loses nothing.</li>
-        <li><code>sessions\&lt;date_time&gt;\</code>, one folder per meeting or file: <code>audio.wav</code>, the audio as speech recognition heard it; <code>transcript.md</code>, with the time, speaker, language, original and translation of each line; and <code>notes.md</code>.</li>
-        <li><code>dictations\</code>: the audio of each dictation you keep.</li>
+        <li><code>sessions/&lt;date_time&gt;</code>, one folder per meeting or file: <code>audio.wav</code>, the audio as speech recognition heard it; <code>transcript.md</code>, with the time, speaker, language, original and translation of each line; and <code>notes.md</code>.</li>
+        <li><code>dictations</code>: the audio of each dictation you keep.</li>
         <li><code>settings.json</code>: the settings you changed.</li>
         <li><code>api_keys.json</code>: your API keys for a language model provider, if you added any. They are not shown in Subtle's window, which shows the last four characters only.</li>
-        <li><code>models\</code> and <code>llama.cpp\</code>: the models and the language model's server.</li>
-        <li><code>subtle.log</code> and <code>llama-server.log</code>: what went wrong, if anything did. They stay on your PC unless you send them to us.</li>
+        <li><code>models</code> and <code>llama.cpp</code>: the models and the language model's server.</li>
+        <li><code>subtle.log</code> and <code>llama-server.log</code>: what went wrong, if anything did. They stay on your computer unless you send them to us.</li>
       </ul>
-      <p>The app itself is installed in <code>%LOCALAPPDATA%\Subtle</code>.</p>
+      <p>On Windows the app itself is installed in <code>%LOCALAPPDATA%\Subtle</code>.</p>
       <h3>What you control</h3>
       <ul>
         <li><strong>Keep recordings</strong>, in Settings › History: all of them, which is the default, or only the last 5, 10, 20 or 50. Older ones are deleted after each new recording.</li>
@@ -76,24 +76,24 @@
       <p>On the first start, and when you download another model on the Models page, Subtle downloads:</p>
       <ul>
         <li>its speech models from Hugging Face, from <a href="https://huggingface.co/handy-computer">huggingface.co/handy-computer</a>: Parakeet Ultra, Nemotron Streaming 3.5, Silero VAD and Streaming Sortformer, and any other final model you choose;</li>
-        <li>if you choose to run the language model on your PC, Gemma 4 E4B, from Hugging Face, from <a href="https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf">huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf</a>;</li>
+        <li>if you choose to run the language model on your computer, Gemma 4 E4B, from Hugging Face, from <a href="https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf">huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf</a>;</li>
         <li>and then llama.cpp, which runs it, from GitHub, from <a href="https://github.com/ggml-org/llama.cpp/releases/tag/b12774">github.com/ggml-org/llama.cpp</a>.</li>
       </ul>
-      <p>Hugging Face and GitHub hand each file over from their own download servers. Every file is pinned to one exact version and checked against its SHA-256 before it is used. These requests carry your IP address, as any download does, and nothing about you or your meetings. They follow Windows' proxy settings.</p>
+      <p>Hugging Face and GitHub hand each file over from their own download servers. Every file is pinned to one exact version and checked against its SHA-256 before it is used. These requests carry your IP address, as any download does, and nothing about you or your meetings. They follow the system's proxy settings.</p>
       <h3>2. Updates</h3>
-      <p>The app asks <code>https://updates.subtle.appkin.dev/<wbr>latest.json</code> whether there is a newer version 20 seconds after it starts, then every hour, and when you press Check now in Settings › Updates. If there is one, it downloads the installer from the same address and installs it once nothing is running. Subtle sends no identifier, account or usage data with these requests. The server is a Cloudflare R2 bucket; like any host, Cloudflare handles the IP address of each request.</p>
-      <h3>3. The installer, only if Windows needs it</h3>
-      <p>Subtle's window is drawn by Microsoft Edge WebView2, which is part of Windows 11 and current versions of Windows 10. If it is missing, the installer downloads Microsoft's WebView2 installer from Microsoft and runs it.</p>
+      <p>The app asks <code>https://updates.subtle.appkin.dev/<wbr>latest.json</code> whether there is a newer version 20 seconds after it starts, then every hour, and when you press Check now in Settings › Updates. If there is one, it downloads the new version from the same address and installs it once nothing is running. Subtle sends no identifier, account or usage data with these requests. The server is a Cloudflare R2 bucket; like any host, Cloudflare handles the IP address of each request.</p>
+      <h3>3. The Windows installer, only if Windows needs it</h3>
+      <p>On Windows, Subtle's window is drawn by Microsoft Edge WebView2, which is part of Windows 11 and current versions of Windows 10. If it is missing, the installer downloads Microsoft's WebView2 installer from Microsoft and runs it.</p>
       <h3>4. A language model provider, only if you add your key</h3>
-      <p>Translation, polishing and notes run on your PC by default. In Settings › Language model you can choose an API with your own key instead: Anthropic, OpenAI, Google Gemini, OpenRouter, or another OpenAI-compatible server at an address you enter. From then on, until you choose “This computer” again, Subtle sends that provider the text each of these tasks needs: a line of a meeting with the two before it and your vocabulary, a dictation, or the transcript of a meeting for its notes. Your audio is never sent. The provider handles that text under its own terms and privacy policy, and bills your key; we see none of it. Your key goes only to that provider. These requests follow Windows' proxy settings, except to a server on your own PC.</p>
+      <p>Translation, polishing and notes run on your computer by default. In Settings › Language model you can choose an API with your own key instead: Anthropic, OpenAI, Google Gemini, OpenRouter, or another OpenAI-compatible server at an address you enter. From then on, until you choose “This computer” again, Subtle sends that provider the text each of these tasks needs: a line of a meeting with the two before it and your vocabulary, a dictation, or the transcript of a meeting for its notes. Your audio is never sent. The provider handles that text under its own terms and privacy policy, and bills your key; we see none of it. Your key goes only to that provider. These requests follow Windows' proxy settings, except to a server on your own PC.</p>
       <h3>5. Claude Code or Codex, only if you choose it</h3>
-      <p>If Claude Code or Codex is installed on your PC (on Windows, also in WSL), Settings › Language model and the first start offer it. To find it, Subtle asks it for its version and whether you are signed in, and nothing else; on Windows, looking in WSL may start WSL. If you choose it, Subtle runs it, as you installed it, for each of the tasks above and hands it the same text an API would get. It sends that text to Anthropic or OpenAI under your own plan and its terms, and it counts against your plan’s limits. Your audio is never sent. Subtle never sees or keeps your sign-in: the program signs in on its own.</p>
+      <p>If Claude Code or Codex is installed on your computer (on Windows, also in WSL), Settings › Language model and the first start offer it. To find it, Subtle asks it for its version and whether you are signed in, and nothing else; on Windows, looking in WSL may start WSL. If you choose it, Subtle runs it, as you installed it, for each of the tasks above and hands it the same text an API would get. It sends that text to Anthropic or OpenAI under your own plan and its terms, and it counts against your plan’s limits. Your audio is never sent. Subtle never sees or keeps your sign-in: the program signs in on its own.</p>
       <h3>Nothing else</h3>
-      <p>No analytics, no crash reports, no usage statistics, no sign-in. Send feedback, in Settings › About, only opens a new email in your own mail app, with your Subtle version, Windows version, graphics card and models filled in for you to read; nothing leaves until you send it. Subtle's own servers on your PC, which show its window and run the language model, listen on <code>127.0.0.1</code> only, so no other computer can reach them, and each needs a key made afresh at every start.</p>
+      <p>No analytics, no crash reports, no usage statistics, no sign-in. Send feedback, in Settings › About, only opens a new email in your own mail app, with your Subtle version, system version, graphics card and models filled in for you to read; nothing leaves until you send it. Subtle's own servers on your computer, which show its window and run the language model, listen on <code>127.0.0.1</code> only, so no other computer can reach them, and each needs a key made afresh at every start.</p>
 
       <h2 id="claude">What Claude can read</h2>
       <ul>
-        <li><strong>Nothing, until you turn it on.</strong> “Let Claude read meetings” in Settings › Claude is off by default. With it on, and Subtle added to Claude Desktop or Claude Code, Claude starts Subtle's MCP server on your PC.</li>
+        <li><strong>Nothing, until you turn it on.</strong> “Let Claude read meetings” in Settings › Claude is off by default. With it on, and Subtle added to Claude Desktop or Claude Code, Claude starts Subtle's MCP server on your computer.</li>
         <li><strong>Read-only.</strong> The server opens <code>subtle.db</code> read-only and offers four tools: <code>list_meetings</code>, <code>search</code>, <code>get_transcript</code> and <code>get_notes</code>. It reads the switch at every request, so turning it off stops the answers at once.</li>
         <li><strong>Only what you allow.</strong> A meeting you hide from Claude, with the switch on its page in History, is left out of every answer, as if it did not exist. Your dictations are never available through this server.</li>
         <li><strong>Through Claude, not through Subtle.</strong> Subtle sends nothing itself. What Claude reads goes to Anthropic as part of your conversation with Claude, under Anthropic's own terms and privacy policy.</li>
@@ -113,12 +113,12 @@
       <p>Mail to <a href="mailto:hello@appkin.dev">hello@appkin.dev</a> is forwarded by Cloudflare to a mailbox at Google. We keep your message and address for as long as it takes to answer and to follow up on the question. The basis is our legitimate interest in answering you. If you attach <code>subtle.log</code> or a recording, we use it only to answer you.</p>
 
       <h2 id="where">Where the data goes</h2>
-      <p>To Cloudflare and Google as described above, and to nobody else. They may process data in the United States, with the safeguards EU law requires for that. We sell nothing and share nothing else. What Subtle sends to a language model provider with your own key goes from your PC to that provider directly, never through us.</p>
+      <p>To Cloudflare and Google as described above, and to nobody else. They may process data in the United States, with the safeguards EU law requires for that. We sell nothing and share nothing else. What Subtle sends to a language model provider with your own key goes from your computer to that provider directly, never through us.</p>
 
       <h2 id="rights">Your rights</h2>
       <p>You can ask what we hold about you, have it corrected or deleted, or object to its use: write to <a href="mailto:hello@appkin.dev">hello@appkin.dev</a>. You may also complain to a data protection authority; in Poland that is the President of the Personal Data Protection Office (UODO). You do not have to give us any data to use Subtle.</p>
 
-      <p class="updated">Last updated on 7 December 2026.</p>
+      <p class="updated">Last updated on 24 December 2026.</p>
     </div>
   </div>
 </main>
