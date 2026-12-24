@@ -121,14 +121,14 @@ pub type Done = (String, Option<String>, i64, i64);
 /// ("so we need to ... see if there are false positives"); every pause ends a stretch,
 /// and each piece on its own was translated (and shown) as a broken line. An
 /// unfinished sentence waits for what follows within `gap` samples on the same side
-/// of the call (your mic or theirs) and takes it on; a finished one, or a run-on
-/// past `chars`, goes out as it is. On a real 11-minute call this turned 163 lines
+/// of the call (your mic or theirs) and takes it on, unless another voice says it;
+/// a finished one, or a run-on past `chars`, goes out as it is. On a real 11-minute call this turned 163 lines
 /// into 100, unfinished ones from 72 to 9, without joining two people.
 pub struct Joiner {
     gap: i64,
     chars: usize,
-    /// text, lang, start, end, side of an unfinished sentence
-    held: Option<(String, Option<String>, i64, i64, Option<bool>)>,
+    /// an unfinished sentence and its side
+    held: Option<(Done, Option<bool>)>,
 }
 
 impl Joiner {
@@ -140,45 +140,59 @@ impl Joiner {
         Joiner { gap, chars, held: None }
     }
 
-    /// The sentences that are done now: 0 to 2 of them.
-    pub fn add(&mut self, text: &str, lang: Option<&str>, start: i64, end: i64, side: Option<bool>) -> Vec<Done> {
+    /// The sentences that are done now: 0 to 2 of them. `voice` tells who speaks in a span
+    /// of audio, if that is known by now; what is not joins.
+    pub fn add(
+        &mut self,
+        text: &str,
+        lang: Option<&str>,
+        start: i64,
+        end: i64,
+        side: Option<bool>,
+        voice: &dyn Fn(i64, i64) -> Option<i64>,
+    ) -> Vec<Done> {
         let mut out = Vec::new();
         let (mut text, mut lang, mut start) = (text.to_string(), lang.map(str::to_string), start);
-        if let Some(held) = self.held.take() {
-            if start - held.3 <= self.gap && held.4 == side {
+        if let Some((held, held_side)) = self.held.take() {
+            let another = || matches!((voice(held.2, held.3), voice(start, end)), (Some(a), Some(b)) if a != b);
+            if start - held.3 <= self.gap && held_side == side && !another() {
                 text = format!("{} {}", held.0, text);
                 lang = held.1.or(lang);
                 start = held.2;
             } else {
-                out.push((held.0, held.1, held.2, held.3));
+                out.push(held);
             }
         }
         if finished(&text) || text.chars().count() >= self.chars {
             out.push((text, lang, start, end));
         } else {
-            self.held = Some((text, lang, start, end, side));
+            self.held = Some(((text, lang, start, end), side));
         }
         out
     }
 
     pub fn flush(&mut self) -> Vec<Done> {
-        self.held.take().map(|h| vec![(h.0, h.1, h.2, h.3)]).unwrap_or_default()
+        self.held.take().map(|h| vec![h.0]).unwrap_or_default()
     }
 
     /// Where the sentence waiting for its rest ended, if there is one.
     pub fn held_end(&self) -> Option<i64> {
-        self.held.as_ref().map(|h| h.3)
+        self.held.as_ref().map(|h| h.0 .3)
     }
 
     /// The text waiting for its rest, if any.
     pub fn waiting(&self) -> Option<String> {
-        self.held.as_ref().map(|h| h.0.clone())
+        self.held.as_ref().map(|h| h.0 .0.clone())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nobody(_: i64, _: i64) -> Option<i64> {
+        None
+    }
 
     fn w(items: &[(&str, i64, i64)]) -> Vec<(String, i64, i64)> {
         items.iter().map(|(t, a, b)| (t.to_string(), *a, *b)).collect()
@@ -233,28 +247,44 @@ mod tests {
     #[test]
     fn a_sentence_cut_at_a_pause_is_glued_back() {
         let mut j = Joiner::new(16000);
-        assert!(j.add("all the possible things from my side are already", Some("en-US"), 0, 32000, None).is_empty());
+        assert!(j.add("all the possible things from my side are already", Some("en-US"), 0, 32000, None, &nobody).is_empty());
         assert_eq!(j.waiting().as_deref(), Some("all the possible things from my side are already"));
         assert_eq!(
-            j.add("committed and deployed.", Some("en-US"), 40000, 56000, None),
+            j.add("committed and deployed.", Some("en-US"), 40000, 56000, None, &nobody),
             vec![("all the possible things from my side are already committed and deployed.".to_string(), Some("en-US".to_string()), 0, 56000)]
         );
         assert!(j.waiting().is_none());
     }
 
     #[test]
+    fn another_voice_does_not_go_on_with_it() {
+        // 1 speaks to 20000, then 2; what is said after 40000 is not known yet
+        let voice = |a: i64, _: i64| (a < 40000).then_some(if a < 20000 { 1 } else { 2 });
+        let apart = |start: i64, end: i64| {
+            let mut j = Joiner::new(16000);
+            j.add("so I think we", None, 0, 16000, None, &voice);
+            j.add("should wait.", None, start, end, None, &voice).len()
+        };
+        assert_eq!(apart(18000, 30000), 1);
+        assert_eq!(apart(24000, 36000), 2);
+        let mut j = Joiner::new(32000);
+        j.add("so I think we", None, 0, 16000, None, &voice);
+        assert_eq!(j.add("should wait.", None, 41000, 50000, None, &voice).len(), 1, "joined while nobody knows");
+    }
+
+    #[test]
     fn what_is_not_the_rest_of_it_stays_apart() {
         let en = Some("en-US".to_string());
         let mut j = Joiner::new(16000);
-        j.add("so I think we", Some("en-US"), 0, 16000, Some(true));
-        assert_eq!(j.add("Yes.", Some("en-US"), 20000, 24000, Some(false)),
+        j.add("so I think we", Some("en-US"), 0, 16000, Some(true), &nobody);
+        assert_eq!(j.add("Yes.", Some("en-US"), 20000, 24000, Some(false), &nobody),
             vec![("so I think we".to_string(), en.clone(), 0, 16000), ("Yes.".to_string(), en.clone(), 20000, 24000)]);
-        j.add("and then", Some("en-US"), 30000, 32000, None);
-        assert_eq!(j.add("Later.", Some("en-US"), 32000 + 16001, 60000, None),
+        j.add("and then", Some("en-US"), 30000, 32000, None, &nobody);
+        assert_eq!(j.add("Later.", Some("en-US"), 32000 + 16001, 60000, None, &nobody),
             vec![("and then".to_string(), en.clone(), 30000, 32000), ("Later.".to_string(), en, 48001, 60000)]);
-        assert_eq!(Joiner::with_limit(16000, 10).add("a run-on with no end", None, 0, 1, None),
+        assert_eq!(Joiner::with_limit(16000, 10).add("a run-on with no end", None, 0, 1, None, &nobody),
             vec![("a run-on with no end".to_string(), None, 0, 1)]);
-        j.add("left open", None, 0, 1, None);
+        j.add("left open", None, 0, 1, None, &nobody);
         assert_eq!(j.flush(), vec![("left open".to_string(), None, 0, 1)]);
         assert!(j.flush().is_empty());
     }

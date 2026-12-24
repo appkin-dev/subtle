@@ -21,6 +21,10 @@ colors:
   voice-teal: "#3bcddc"
   voice-green: "#72d69e"
   voice-pink: "#f07ab3"
+  voice-straw: "#e0d27a"
+  voice-clay: "#d9a58b"
+  voice-lime: "#a8cf5a"
+  voice-steel: "#a3b3d6"
   me-violet: "#b48cff"
 typography:
   headline:
@@ -171,7 +175,7 @@ Controls are native and familiar, so Subtle should feel like part of the operati
 The brand lives in the details:
 - the vermilion signal and the mark (four white bars on a vermilion rounded square), the same in the sidebar, the app icon and the tray;
 - the round status dots that pulse while something is live;
-- the four speaker hues;
+- the eight speaker hues;
 - the dictation pill that floats over other apps without taking focus.
 
 Depth comes from tone, not shadow.
@@ -189,7 +193,7 @@ Subtle never drifts into:
 - Amber for attention: errors and deadlines; never red.
 - System typography; the transcript at 19px is the visual centre, chrome at 11–14px.
 - Round dots as the status language, pulsing only while something is live or working.
-- Four speaker hues plus a violet for "Me", each tied to a voice and nothing else.
+- Eight speaker hues plus a violet for "Me", each tied to a voice and nothing else.
 - Native-feeling controls: sidebar navigation, plain buttons, selects and toggles.
 
 ## Colors
@@ -220,6 +224,7 @@ The voices: categorical hues that identify people in a transcript (the speaker's
 - **Voice Teal** (`voice-teal`): speaker 2.
 - **Voice Green** (`voice-green`): speaker 3.
 - **Voice Pink** (`voice-pink`): speaker 4.
+- **Voice Straw** (`voice-straw`), **Voice Clay** (`voice-clay`), **Voice Lime** (`voice-lime`), **Voice Steel** (`voice-steel`): speakers 5 to 8.
 - **Me Violet** (`me-violet`): the user's own lines (the microphone track).
 
 ### Tertiary
@@ -314,7 +319,7 @@ Times, durations, sizes and timers use `font-variant-numeric: tabular-nums`.
 
 - **Density** is medium. Setting rows are about 46px tall with text or a toggle and 58px with a 32px control. Controls are 32px (36px for Record, 38px for search).
 
-**Feed lines.** A transcript entry is a speaker header followed by lines indented 16px, with a 2px rule on the left. Consecutive lines by the same speaker share one header.
+**Feed lines.** A transcript entry is a speaker header followed by lines indented 16px, with a 2px rule on the left. Consecutive lines by the same speaker share one header. A line whose voice is not known, or not yet, stays in the block with a grey rule and "Speaker ?" after its text.
 
 ## Elevation & Depth
 

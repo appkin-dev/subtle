@@ -62,7 +62,7 @@ const when = (iso) => {  // a local ISO time: the time today, the day and time b
 };
 const clock = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0"); };
-const spk = (n) => (n === "me" ? "sme" : n ? `s${((n - 1) % 4) + 1}` : "s0");
+const spk = (n) => (n === "me" ? "sme" : n ? `s${((n - 1) % 8) + 1}` : "s0");
 
 function options(select, items, value) {
   select.innerHTML = items.map(([v, label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
@@ -104,13 +104,14 @@ class Feed {
     for (const [id, entry] of this.entries) if (!ids.has(id)) { entry.el.remove(); this.entries.delete(id); }
     let at = this.el.firstChild, group;  // `group`: the speaker of the block being built
     lines.forEach((ln, i) => {
-      // An unassigned line stays in the current block: a header appears only when the speaker changes.
+      // A line with no speaker (yet) stays in the current block, marked as such: a header appears
+      // only when the speaker changes.
       const head = i === 0 || (ln.speaker != null && ln.speaker !== group);
       if (ln.speaker != null || i === 0) group = ln.speaker ?? group;
       let entry = this.entries.get(ln.id);
       if (!entry) this.entries.set(ln.id, (entry = { el: document.createElement("div"), key: "" }));
       if (entry.el === at) at = at.nextSibling; else this.el.insertBefore(entry.el, at);
-      this.draw(entry, ln, head, ln.speaker ?? group);
+      this.draw(entry, ln, head, ln.speaker, ln.speaker == null && group != null);
     });
     if (this.live.textContent !== live) this.live.textContent = live;
     this.live.hidden = !live;
@@ -121,17 +122,17 @@ class Feed {
     } else if (!empty && this.empty) { this.empty.remove(); this.empty = null; }
   }
 
-  draw(entry, ln, head, speaker) {
+  draw(entry, ln, head, speaker, unsure) {
     entry.line = ln;
     if (entry.editing) return;  // redrawing would drop the correction being typed; it catches up after
-    const key = JSON.stringify([ln.text, ln.lang, ln.translation, ln.at, head, speaker, ln.proposal]);
+    const key = JSON.stringify([ln.text, ln.lang, ln.translation, ln.at, head, speaker, unsure, ln.proposal]);
     if (entry.key === key) return;
     entry.key = key;
     const cls = spk(speaker);
     entry.el.className = "entry";
-    const who = head ? `<div class="who ${cls}"><i></i>${speaker === "me" ? "Me" : speaker ? "Speaker " + speaker : "Speaker"}<span class="t">${clock(ln.at || 0)}</span></div>` : "";
+    const who = head ? `<div class="who ${cls}"><i></i>${speaker === "me" ? "Me" : speaker ? "Speaker " + speaker : "Speaker ?"}<span class="t">${clock(ln.at || 0)}</span></div>` : "";
     const lang = ln.lang ? `<span class="lang">${esc(short(ln.lang))}</span>` : "";
-    const text = `<span class="txt">${esc(ln.text)}</span>`;
+    const text = `<span class="txt">${esc(ln.text)}</span>${unsure ? `<span class="unsure">Speaker ?</span>` : ""}`;
     const body = ln.translation === null ? `<div class="solo">${text}</div>`
       : `<div class="orig">${lang}${text}</div>` + (ln.translation
         ? `<div class="tr">${esc(ln.translation)}</div>` : `<div class="tr pending">translating</div>`);

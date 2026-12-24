@@ -1,12 +1,8 @@
-//! Who said each sentence: Streaming Sortformer over a sliding window of recent audio.
+//! Who said each sentence: Nemotron-3-Diarization over the meeting's audio as it comes.
 //!
-//! transcribe.cpp diarizes a whole buffer per call and numbers speakers in order
-//! of appearance within it. Every few seconds (less often where a round takes long) the
-//! last two minutes are diarized, so each round costs the same however long the meeting runs. A round's labels
-//! become meeting-wide speaker numbers by how they overlap the previous round's
-//! (consecutive windows share almost all their audio). Voice samples of known
-//! speakers not talking in the window are diarized in front of it, so someone
-//! silent for longer than the window gets their number back.
+//! The model keeps every voice it has heard in a cache of its own, so a speaker has one
+//! number for the whole meeting, and what it has said about a moment it never changes: a
+//! sentence is labelled once, as soon as the model is past its end.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,106 +10,109 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use transcribe_cpp::{
-    DiarizeExtension, DiarizeOptions, DiarizeSession, DiarizeSessionOptions, Model, SortformerDiarizeOptions, SortformerPreset,
+    DiarizeExtension, DiarizeOptions, DiarizeSession, DiarizeSessionOptions, DiarizeUpdate, Model, Nemotron3DiarDiarizeOptions,
+    Nemotron3DiarPreset,
 };
 
 use crate::asr::{threads, Share, SAMPLE_RATE};
 
 const SR: i64 = SAMPLE_RATE as i64;
-/// recent audio diarized each round
-const WINDOW: usize = 120 * SAMPLE_RATE;
-/// pause between rounds...
-const STEP: Duration = Duration::from_secs(5);
-/// ...at least this many times as long as the last round took: on a slow machine the
-/// processor is for recognition...
-const REST: u32 = 4;
-/// ...but never so long that sentences leave the window unlabelled
-const MAX_PAUSE: Duration = Duration::from_secs(60);
-/// a sentence is labelled once it ended this long before the audio end
-const SETTLE: i64 = SR;
-/// later rounds may still correct labels this recent
-const RELABEL: i64 = 30 * SR;
-/// voice sample kept per speaker...
-const VOICE: usize = 6 * SAMPLE_RATE;
-/// ...once this much of their speech is heard with nobody over it
-const MIN_VOICE: i64 = 2 * SR;
-/// a label needs this much speech to become a new speaker
-const NEW_SPEAKER: i64 = SR;
-/// overlap that ties a round's label to a known speaker
-const MATCH: i64 = SR / 2;
-/// silence between the clips of one round
-const GAP: usize = SAMPLE_RATE / 2;
+/// pause between two helpings of audio
+const STEP: Duration = Duration::from_millis(500);
+/// audio the model gets in one call: a stop does not wait longer than one takes
+const PIECE: usize = 10 * SAMPLE_RATE;
+/// audio kept for the model until there is a sentence to label
+const KEEP: usize = 120 * SAMPLE_RATE;
+/// recognition that does not keep up goes first, but no longer than this
+const MAX_WAIT: Duration = Duration::from_secs(60);
+/// a sentence the model hears nobody in ("Mm.") is of who speaks this near it
+const NEAR: i64 = SR;
+/// this much speech tells whose it is
+const CLEAR: i64 = SR / 2;
 
+/// (start, end, speaker) in samples; speakers as the model numbers them
+pub type Turn = (i64, i64, i64);
 pub type ModelFn = Box<dyn Fn() -> Result<Model, String> + Send + Sync>;
 
+/// Speaker -> number given out, in order of first sentences: blips the model hears as
+/// voices say nothing, and must not use numbers up.
 #[derive(Default)]
-struct Fed {
-    recent: Vec<f32>,
-    /// fed since `recent` was last brought up to date
-    fresh: Vec<Vec<f32>>,
-    heard: i64,
-    /// id -> (start, end, speaker)
-    sentences: BTreeMap<i64, (i64, i64, Option<i64>)>,
-}
+pub struct Numbers(HashMap<i64, i64>);
 
-impl Fed {
-    /// The last WINDOW of audio fed.
-    fn window(&mut self) -> &[f32] {
-        if !self.fresh.is_empty() {
-            for chunk in self.fresh.drain(..) {
-                self.recent.extend_from_slice(&chunk);
-            }
-            let excess = self.recent.len().saturating_sub(WINDOW);
-            self.recent.drain(..excess);
-        }
-        &self.recent
+impl Numbers {
+    pub fn of(&mut self, speaker: i64) -> i64 {
+        let next = self.0.len() as i64 + 1;
+        *self.0.entry(speaker).or_insert(next)
     }
 }
 
 #[derive(Default)]
-struct Rounds {
-    /// last round's (start, end, speaker)
-    turns: Vec<(i64, i64, i64)>,
-    voices: HashMap<i64, Vec<f32>>,
-    last_heard: HashMap<i64, i64>,
-    speakers: i64,
-    /// speaker -> number given out, in order of first sentences: blips the model hears
-    /// as voices say nothing, and must not use numbers up
-    shown: HashMap<i64, i64>,
+struct Fed {
+    /// not given to the model yet
+    fresh: Vec<f32>,
+    /// samples dropped before the model's first
+    skipped: i64,
+    /// the model has begun: nothing is dropped from now on
+    begun: bool,
+    /// it failed: nothing is kept
+    ended: bool,
+    /// id -> (start, end), until labelled
+    sentences: BTreeMap<i64, (i64, i64)>,
+    turns: Vec<Turn>,
 }
 
 /// Feed it the audio to diarize (the meeting's, without your mic) on the recognizer's
 /// timeline; `add` sentences by their sample span on that same timeline; it calls
-/// `on_speaker(sentence_id, number)` with speakers numbered 1, 2, ... by first
-/// appearance, again if a number changes.
+/// `on_speaker(sentence_id, number)` once for each, with speakers numbered 1, 2, ... by
+/// first sentence. One nobody is heard in gets no call.
 pub struct Diarizer {
     model: ModelFn,
     on_speaker: Box<dyn Fn(i64, i64) + Send + Sync>,
     on_error: Box<dyn Fn(&str) + Send + Sync>,
-    /// recognition does not keep up: rounds wait for it
+    /// recognition does not keep up: the audio waits here for it
     behind: Box<dyn Fn() -> bool + Send + Sync>,
     fed: Mutex<Fed>,
-    rounds: Mutex<Rounds>,
     stopping: (Mutex<bool>, Condvar),
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
-pub fn options() -> DiarizeOptions {
+fn options(preset: Nemotron3DiarPreset) -> DiarizeOptions {
     let mut options = DiarizeOptions::default();
-    options.family = Some(DiarizeExtension::Sortformer(SortformerDiarizeOptions { preset: Some(SortformerPreset::VeryHighLatency) }));
+    options.family = Some(DiarizeExtension::Nemotron3Diar(Nemotron3DiarDiarizeOptions { preset: Some(preset) }));
     options
 }
 
-/// A session of the speaker model with its share of the threads, and how many speakers it tells apart.
-pub fn session(model: &Model, share: Share) -> Result<(DiarizeSession, i64), String> {
-    let mut options = DiarizeSessionOptions::default();
-    options.n_threads = threads(model, share);
-    let session = model.diarize_session_with(&options).map_err(|e| e.to_string())?;
-    Ok((session, model.diarize_info().map(|i| i.max_speakers as i64).unwrap_or(4)))
+/// On a graphics card a label comes a second after the voice. On the processor that takes
+/// two threads all their time (measured: 0.9 s of work a second), and 30 s behind the voice
+/// a twentieth of it.
+fn live_preset(backend: &str) -> Nemotron3DiarPreset {
+    if backend.to_lowercase().starts_with("cpu") { Nemotron3DiarPreset::VeryHighLatency } else { Nemotron3DiarPreset::LowLatency }
 }
 
-fn pause_after(round: Duration) -> Duration {
-    (round * REST).clamp(STEP, MAX_PAUSE)
+fn session(model: &Model, share: Share) -> Result<DiarizeSession, String> {
+    let mut options = DiarizeSessionOptions::default();
+    options.n_threads = threads(model, share);
+    model.diarize_session_with(&options).map_err(|e| e.to_string())
+}
+
+/// What the model has said so far, `skipped` samples into the timeline, by start.
+fn turns(update: &DiarizeUpdate, skipped: i64) -> Vec<Turn> {
+    let mut turns: Vec<Turn> =
+        update.segments.iter().map(|s| (skipped + s.t0_ms * 16, skipped + s.t1_ms * 16, s.speaker_id as i64)).collect();
+    turns.sort();
+    turns
+}
+
+/// The turns of a whole recording. `progress`: how much of it is done, 0 to 1.
+pub fn recording(model: &Model, pcm: &[f32], progress: &dyn Fn(f64)) -> Result<Vec<Turn>, String> {
+    let mut session = session(model, Share::Alone)?;
+    let mut stream = session.stream(&options(Nemotron3DiarPreset::VeryHighLatency)).map_err(|e| e.to_string())?;
+    let pieces = pcm.len().div_ceil(6 * PIECE);
+    for (i, piece) in pcm.chunks(6 * PIECE).enumerate() {
+        stream.feed(piece).map_err(|e| e.to_string())?;
+        progress((i + 1) as f64 / pieces as f64);
+    }
+    Ok(turns(&stream.flush().map_err(|e| e.to_string())?, 0))
 }
 
 impl Diarizer {
@@ -129,7 +128,6 @@ impl Diarizer {
             on_error,
             behind,
             fed: Mutex::default(),
-            rounds: Mutex::default(),
             stopping: (Mutex::new(false), Condvar::new()),
             thread: Mutex::new(None),
         })
@@ -141,23 +139,30 @@ impl Diarizer {
         *self.thread.lock().unwrap() = Some(thread);
     }
 
-    /// Called from the audio thread many times a second: it only appends, the window
-    /// is joined once per round (or when a stalled round lets chunks pile up).
+    /// Called from the audio thread many times a second: it only appends.
     pub fn feed(&self, pcm: &[f32]) {
         let mut fed = self.fed.lock().unwrap();
-        fed.fresh.push(pcm.to_vec());
-        fed.heard += pcm.len() as i64;
-        if fed.fresh.len() >= 200 {
-            fed.window();
+        if fed.ended {
+            return;
+        }
+        fed.fresh.extend_from_slice(pcm);
+        if !fed.begun && fed.fresh.len() > 2 * KEEP {
+            let excess = fed.fresh.len() - KEEP;
+            fed.fresh.drain(..excess);
+            fed.skipped += excess as i64;
         }
     }
 
-    pub fn heard(&self) -> i64 {
-        self.fed.lock().unwrap().heard
+    pub fn add(&self, sentence_id: i64, start: i64, end: i64) {
+        let mut fed = self.fed.lock().unwrap();
+        if !fed.ended {
+            fed.sentences.insert(sentence_id, (start, end));
+        }
     }
 
-    pub fn add(&self, sentence_id: i64, start: i64, end: i64) {
-        self.fed.lock().unwrap().sentences.insert(sentence_id, (start, end, None));
+    /// Whose voice [start, end) is, if the model has heard enough of it to be sure.
+    pub fn voice(&self, start: i64, end: i64) -> Option<i64> {
+        voice(&self.fed.lock().unwrap().turns, start, end)
     }
 
     pub fn stop(&self) {
@@ -176,252 +181,186 @@ impl Diarizer {
     }
 
     fn run(&self) {
-        let result = (|| -> Result<(), String> {
-            let mut loaded: Option<(DiarizeSession, i64)> = None;
-            let mut pause = STEP;
-            let mut last = Instant::now();
-            loop {
-                let stop = {
-                    let guard = self.stopping.0.lock().unwrap();
-                    let (guard, _) = self.stopping.1.wait_timeout_while(guard, pause, |s| !*s).unwrap();
-                    *guard
-                };
-                let waits = !stop && (self.behind)() && last.elapsed() < MAX_PAUSE;
-                if waits || self.fed.lock().unwrap().sentences.is_empty() {
-                    if stop {
-                        return Ok(());
-                    }
-                    pause = STEP;
-                    continue;
-                }
-                if loaded.is_none() {
-                    // only now that there is something to label: the recognizer's models load first
-                    loaded = Some(session(&(self.model)()?, Share::Diar)?);
-                }
-                let (session, max) = loaded.as_mut().expect("just loaded");
-                last = Instant::now();
-                self.step(session, *max, stop)?;
-                if stop {
-                    return Ok(());
-                }
-                pause = pause_after(last.elapsed());
+        if let Err(e) = self.follow() {
+            {
+                let mut fed = self.fed.lock().unwrap();
+                *fed = Fed { ended: true, turns: std::mem::take(&mut fed.turns), ..Default::default() };
             }
-        })();
-        if let Err(e) = result {
             (self.on_error)(&format!("diarization: {e}"));
         }
     }
 
-    /// One round over the audio fed so far (the meeting's thread runs it every STEP;
-    /// file transcription drives it directly). `max_speakers`: the model's slots.
-    pub fn step(&self, session: &mut DiarizeSession, max_speakers: i64, last: bool) -> Result<(), String> {
-        let (window, w1, ready) = {
+    /// Wait for STEP, or the stop: whether it came.
+    fn rest(&self) -> bool {
+        let guard = self.stopping.0.lock().unwrap();
+        *self.stopping.1.wait_timeout_while(guard, STEP, |s| !*s).unwrap().0
+    }
+
+    fn follow(&self) -> Result<(), String> {
+        // The model loads once there is something to label: the recognizer's go first.
+        while self.fed.lock().unwrap().sentences.is_empty() {
+            if self.rest() && self.fed.lock().unwrap().sentences.is_empty() {
+                return Ok(());
+            }
+        }
+        let model = (self.model)()?;
+        let mut session = session(&model, Share::Diar)?;
+        let mut stream = session.stream(&options(live_preset(&model.backend()))).map_err(|e| e.to_string())?;
+        let skipped = {
             let mut fed = self.fed.lock().unwrap();
-            let window = fed.window().to_vec();
-            let w1 = fed.heard;
-            // The last token's timestamp can round past the audio's end: a last round takes all.
-            let ready: BTreeMap<i64, (i64, i64, Option<i64>)> =
-                fed.sentences.iter().filter(|(_, s)| last || s.1 <= w1 - SETTLE).map(|(k, v)| (*k, *v)).collect();
-            (window, w1, ready)
+            fed.begun = true;
+            fed.skipped
         };
-        if ready.is_empty() || window.is_empty() {
-            return Ok(());
+        let mut numbers = Numbers::default();
+        let mut last = Instant::now();
+        loop {
+            let stop = self.rest();
+            if !stop && (self.behind)() && last.elapsed() < MAX_WAIT {
+                continue;
+            }
+            last = Instant::now();
+            let fresh = std::mem::take(&mut self.fed.lock().unwrap().fresh);
+            for piece in fresh.chunks(PIECE) {
+                let update = stream.feed(piece).map_err(|e| e.to_string())?;
+                self.label(turns(&update, skipped), skipped + update.processed_ms * 16, &mut numbers);
+            }
+            if stop {
+                let update = stream.flush().map_err(|e| e.to_string())?;
+                // the last word's time can round past the audio's end: all that is left is labelled
+                self.label(turns(&update, skipped), i64::MAX, &mut numbers);
+                return Ok(());
+            }
         }
-        let w0 = w1 - window.len() as i64;
-        let mut rounds = self.rounds.lock().unwrap();
+    }
 
-        // [voice] gap [voice] gap ... [window]
-        let mut pcm: Vec<f32> = Vec::new();
-        let mut spans: Vec<(i64, (i64, i64))> = Vec::new();
-        for n in voices_for(&rounds, w0, max_speakers) {
-            let voice = &rounds.voices[&n];
-            spans.push((n, (pcm.len() as i64, (pcm.len() + voice.len()) as i64)));
-            pcm.extend_from_slice(voice);
-            pcm.extend(std::iter::repeat_n(0.0, GAP));
-        }
-        let at = pcm.len() as i64;
-        pcm.extend_from_slice(&window);
-        let segments: Vec<(i64, i64, i64)> = session
-            .run(&pcm, &options())
-            .map_err(|e| e.to_string())?
-            .iter()
-            .map(|s| (s.t0_ms * 16, s.t1_ms * 16, s.speaker_id as i64))
-            .collect();
-        let local: Vec<(i64, i64, i64)> =
-            segments.iter().filter(|(_, t1, _)| *t1 > at).map(|(t0, t1, label)| ((*t0).max(at) - at + w0, t1 - at + w0, *label)).collect();
-
-        let mut number = matched(&rounds.turns, &local, &segments, &spans);
-        let mut talk: BTreeMap<i64, i64> = BTreeMap::new();
-        for (t0, t1, label) in &local {
-            *talk.entry(*label).or_default() += t1 - t0;
-        }
-        for (label, spoken) in &talk {
-            if !number.contains_key(label) && *spoken >= NEW_SPEAKER {
-                rounds.speakers += 1;
-                number.insert(*label, rounds.speakers);
-            }
-        }
-        rounds.turns = local.iter().filter_map(|(t0, t1, label)| number.get(label).map(|n| (*t0, *t1, *n))).collect();
-        let numbers: std::collections::HashSet<i64> = number.values().copied().collect();
-        for n in numbers {
-            if let Some(last) = rounds.turns.iter().filter(|t| t.2 == n).map(|t| t.1).max() {
-                rounds.last_heard.insert(n, last);
-            }
-            if !rounds.voices.contains_key(&n) {
-                let voice = solo_speech(&rounds.turns, n, &window, w0);
-                if voice.len() as i64 >= MIN_VOICE {
-                    rounds.voices.insert(n, voice[..voice.len().min(VOICE)].to_vec());
-                }
-            }
-        }
-
-        let mut settled = Vec::new();
-        for (id, (start, end, speaker)) in ready {
-            let n = dominant(&rounds.turns, start, end);
-            if let Some(n) = n.filter(|n| Some(*n) != speaker) {
-                if let Some(s) = self.fed.lock().unwrap().sentences.get_mut(&id) {
-                    s.2 = Some(n);
-                }
-                let next = rounds.shown.len() as i64 + 1;
-                let shown = *rounds.shown.entry(n).or_insert(next);
-                (self.on_speaker)(id, shown);
-            }
-            if last || end < w1 - RELABEL {
-                settled.push(id);
-            }
-        }
+    /// Label the sentences that ended by `heard`.
+    fn label(&self, turns: Vec<Turn>, heard: i64, numbers: &mut Numbers) {
         let mut fed = self.fed.lock().unwrap();
-        for id in settled {
+        fed.turns = turns;
+        let ready: Vec<(i64, (i64, i64))> = fed.sentences.iter().filter(|(_, s)| s.1 <= heard).map(|(id, s)| (*id, *s)).collect();
+        let mut said = Vec::new();
+        for (id, (start, end)) in ready {
             fed.sentences.remove(&id);
-        }
-        Ok(())
-    }
-}
-
-/// Speakers whose voice sample goes in front of the window: those not already
-/// talking in it (the previous round's view), most recent first, as many as the
-/// model has speaker slots left.
-fn voices_for(rounds: &Rounds, w0: i64, max_speakers: i64) -> Vec<i64> {
-    let mut talk: HashMap<i64, i64> = HashMap::new();
-    for (t0, t1, n) in &rounds.turns {
-        *talk.entry(*n).or_default() += (t1 - (*t0).max(w0)).max(0);
-    }
-    let present: std::collections::HashSet<i64> = talk.iter().filter(|(_, s)| **s >= MIN_VOICE).map(|(n, _)| *n).collect();
-    let mut absent: Vec<i64> = rounds.voices.keys().copied().filter(|n| !present.contains(n)).collect();
-    absent.sort_by_key(|n| std::cmp::Reverse(rounds.last_heard.get(n).copied().unwrap_or(0)));
-    absent.truncate((max_speakers - present.len() as i64).max(0) as usize);
-    absent
-}
-
-/// This round's label -> speaker number, one to one, strongest evidence first: how
-/// long the label overlaps the speaker in the previous round (on the audio both saw)
-/// plus how much of the speaker's voice sample it covers.
-fn matched(
-    turns: &[(i64, i64, i64)],
-    local: &[(i64, i64, i64)],
-    segments: &[(i64, i64, i64)],
-    spans: &[(i64, (i64, i64))],
-) -> HashMap<i64, i64> {
-    let mut evidence: Vec<((i64, i64), i64)> = Vec::new();
-    let mut add = |label: i64, n: i64, o: i64| match evidence.iter_mut().find(|(k, _)| *k == (label, n)) {
-        Some(entry) => entry.1 += o,
-        None => evidence.push(((label, n), o)),
-    };
-    let mut pairs: Vec<(&[(i64, i64, i64)], Vec<(i64, i64, i64)>)> = vec![(local, turns.to_vec())];
-    for (n, (a, b)) in spans {
-        pairs.push((segments, vec![(*a, *b, *n)]));
-    }
-    for (ours, theirs) in &pairs {
-        for (t0, t1, label) in ours.iter() {
-            for (p0, p1, n) in theirs {
-                let o = (*t1).min(*p1) - (*t0).max(*p0);
-                if o > 0 {
-                    add(*label, *n, o);
-                }
+            if let Some(speaker) = speaker(&fed.turns, start, end) {
+                said.push((id, numbers.of(speaker)));
             }
         }
-    }
-    evidence.sort_by_key(|(_, o)| std::cmp::Reverse(*o)); // stable: ties keep their order
-    let mut number: HashMap<i64, i64> = HashMap::new();
-    for ((label, n), o) in evidence {
-        if o >= MATCH && !number.contains_key(&label) && !number.values().any(|v| *v == n) {
-            number.insert(label, n);
+        drop(fed);
+        for (id, number) in said {
+            (self.on_speaker)(id, number);
         }
     }
-    number
 }
 
-/// The label speaking most within [a, b), or None.
-fn dominant(segments: &[(i64, i64, i64)], a: i64, b: i64) -> Option<i64> {
+/// How long each speaks within [a, b), in order of appearance.
+fn talk(turns: &[Turn], a: i64, b: i64) -> Vec<(i64, i64)> {
     let mut talk: Vec<(i64, i64)> = Vec::new();
-    for (t0, t1, label) in segments {
+    for (t0, t1, speaker) in turns {
         let overlap = b.min(*t1) - a.max(*t0);
         if overlap > 0 {
-            match talk.iter_mut().find(|(l, _)| l == label) {
+            match talk.iter_mut().find(|(s, _)| s == speaker) {
                 Some(entry) => entry.1 += overlap,
-                None => talk.push((*label, overlap)),
+                None => talk.push((*speaker, overlap)),
             }
         }
     }
-    // max() keeps the first of equals, as Python's max does
-    let mut best: Option<(i64, i64)> = None;
-    for (label, spoken) in talk {
-        if best.is_none_or(|(_, s)| spoken > s) {
-            best = Some((label, spoken));
-        }
-    }
-    best.map(|(label, _)| label)
+    talk
 }
 
-/// `speaker`'s speech in the window with nobody over it, longest stretch first.
-fn solo_speech(turns: &[(i64, i64, i64)], speaker: i64, window: &[f32], w0: i64) -> Vec<f32> {
-    let others: Vec<(i64, i64)> = turns.iter().filter(|t| t.2 != speaker).map(|t| (t.0, t.1)).collect();
-    let mut pieces: Vec<&[f32]> = turns
-        .iter()
-        .filter(|(t0, t1, n)| *n == speaker && !others.iter().any(|(o0, o1)| o0 < t1 && t0 < o1))
-        .map(|(t0, t1, _)| {
-            let a = ((t0 - w0).max(0) as usize).min(window.len());
-            let b = ((t1 - w0).max(0) as usize).min(window.len());
-            &window[a..b.max(a)]
-        })
-        .collect();
-    pieces.sort_by_key(|p| std::cmp::Reverse(p.len()));
-    pieces.concat()
+/// The one speaking most within [a, b), the first of equals.
+fn most(talk: &[(i64, i64)]) -> Option<(i64, i64)> {
+    talk.iter().copied().reduce(|best, one| if one.1 > best.1 { one } else { best })
+}
+
+/// Who said the sentence at [a, b): the one speaking most in it, or else nearest to it.
+pub fn speaker(turns: &[Turn], a: i64, b: i64) -> Option<i64> {
+    most(&talk(turns, a, b)).map(|(speaker, _)| speaker).or_else(|| {
+        let away = |t: &Turn| (t.0 - b).max(a - t.1);
+        turns.iter().filter(|t| away(t) <= NEAR).min_by_key(|t| away(t)).map(|t| t.2)
+    })
+}
+
+/// The speaker of [a, b) where there is no doubt: enough speech, and two thirds of it theirs.
+pub fn voice(turns: &[Turn], a: i64, b: i64) -> Option<i64> {
+    let talk = talk(turns, a, b);
+    let all: i64 = talk.iter().map(|t| t.1).sum();
+    most(&talk).filter(|(_, spoken)| *spoken >= CLEAR && 3 * spoken >= 2 * all).map(|(speaker, _)| speaker)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_strongest_overlap_wins_one_to_one() {
-        let turns = vec![(0, 32000, 1), (32000, 64000, 2)];
-        let local = vec![(0, 30000, 0), (33000, 64000, 1)];
-        let number = matched(&turns, &local, &[], &[]);
-        assert_eq!(number.get(&0), Some(&1));
-        assert_eq!(number.get(&1), Some(&2));
-    }
+    type Said = Arc<Mutex<Vec<(i64, i64)>>>;
 
-    #[test]
-    fn a_slow_round_is_followed_by_a_longer_pause() {
-        assert_eq!(pause_after(Duration::from_millis(300)), STEP);
-        assert_eq!(pause_after(Duration::from_secs(3)), Duration::from_secs(12));
-        assert_eq!(pause_after(Duration::from_secs(40)), MAX_PAUSE);
+    fn diarizer() -> (Arc<Diarizer>, Said) {
+        let said: Said = Arc::default();
+        let to = said.clone();
+        let d = Diarizer::new(
+            Box::new(|| Err("none".into())),
+            Box::new(move |id, n| to.lock().unwrap().push((id, n))),
+            Box::new(|_| {}),
+            Box::new(|| false),
+        );
+        (d, said)
     }
 
     #[test]
     fn who_spoke_most_of_a_sentence() {
         let turns = vec![(0, 100, 1), (100, 300, 2)];
-        assert_eq!(dominant(&turns, 50, 250), Some(2));
-        assert_eq!(dominant(&turns, 400, 500), None);
+        assert_eq!(speaker(&turns, 50, 250), Some(2));
+        assert_eq!(speaker(&turns, 50, 150), Some(1), "the first of equals");
+        assert_eq!(speaker(&turns, 300 + NEAR, 400 + NEAR), Some(2), "nobody in it: the nearest");
+        assert_eq!(speaker(&turns, 301 + NEAR, 400 + NEAR), None);
     }
 
     #[test]
-    fn a_voice_sample_is_speech_nobody_talks_over() {
-        let window: Vec<f32> = (0..1000).map(|i| i as f32).collect();
-        let turns = vec![(0, 100, 1), (90, 200, 2), (300, 600, 1)];
-        let voice = solo_speech(&turns, 1, &window, 0);
-        assert_eq!(voice.len(), 300);
-        assert_eq!(voice[0], 300.0);
+    fn a_voice_is_known_only_without_doubt() {
+        let turns = vec![(0, 2 * SR, 1), (2 * SR, 3 * SR, 2)];
+        assert_eq!(voice(&turns, 0, 3 * SR), Some(1));
+        assert_eq!(voice(&turns, SR, 3 * SR), None, "as much of one as of the other");
+        assert_eq!(voice(&turns, 0, CLEAR - 1), None, "too little to tell");
+    }
+
+    #[test]
+    fn a_sentence_is_labelled_once_the_model_is_past_it() {
+        let (d, said) = diarizer();
+        let mut numbers = Numbers::default();
+        d.add(7, 0, SR);
+        d.add(8, SR, 3 * SR);
+        d.label(vec![(0, SR, 5)], SR, &mut numbers);
+        assert_eq!(*said.lock().unwrap(), [(7, 1)]);
+        d.label(vec![(0, SR, 5), (SR, 3 * SR, 0)], i64::MAX, &mut numbers);
+        assert_eq!(*said.lock().unwrap(), [(7, 1), (8, 2)], "numbered by first sentence");
+        assert_eq!(d.voice(SR, 3 * SR), Some(0));
+    }
+
+    #[test]
+    fn audio_nobody_needs_yet_is_not_kept_for_ever() {
+        let (d, _) = diarizer();
+        for _ in 0..2 * KEEP / SAMPLE_RATE + 1 {
+            d.feed(&vec![0.0; SAMPLE_RATE]);
+        }
+        let fed = d.fed.lock().unwrap();
+        assert_eq!((fed.fresh.len(), fed.skipped), (KEEP, (KEEP + SAMPLE_RATE) as i64));
+    }
+
+    #[test]
+    fn a_model_that_fails_leaves_nothing_behind() {
+        let (d, _) = diarizer();
+        d.feed(&[0.0; 100]);
+        d.add(1, 0, 100);
+        d.start();
+        d.stop();
+        d.feed(&[0.0; 100]);
+        d.add(2, 0, 100);
+        let fed = d.fed.lock().unwrap();
+        assert!(fed.ended && fed.fresh.is_empty() && fed.sentences.is_empty());
+    }
+
+    #[test]
+    fn the_processor_gets_the_preset_it_can_keep_up_with() {
+        assert!(matches!(live_preset("CPU"), Nemotron3DiarPreset::VeryHighLatency));
+        assert!(matches!(live_preset("Vulkan0"), Nemotron3DiarPreset::LowLatency));
     }
 }

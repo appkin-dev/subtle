@@ -389,6 +389,9 @@ impl Controller {
                 break;
             }
         }
+        if error.is_none() {
+            catalog::delete_retired();
+        }
         let fetched = fetched.into_inner().unwrap();
         {
             let mut s = self.lock();

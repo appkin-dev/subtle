@@ -19,6 +19,10 @@
   --spk2: #3bcddc;
   --spk3: #72d69e;
   --spk4: #f07ab3;
+  --spk5: #e0d27a;
+  --spk6: #d9a58b;
+  --spk7: #a8cf5a;
+  --spk8: #a3b3d6;
   --me: #b48cff;
   --radius: 10px;
   color-scheme: dark;
@@ -123,15 +127,21 @@ option { background: var(--panel); }
 .entry:first-child > .who { margin-top: 0; }
 .who i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .who .t { color: var(--faint); font-weight: 400; font-variant-numeric: tabular-nums; }
-.s1 { color: var(--spk1); } .s2 { color: var(--spk2); } .s3 { color: var(--spk3); } .s4 { color: var(--spk4); } .s0 { color: var(--dim); }
+.s1 { color: var(--spk1); } .s2 { color: var(--spk2); } .s3 { color: var(--spk3); } .s4 { color: var(--spk4); }
+.s5 { color: var(--spk5); } .s6 { color: var(--spk6); } .s7 { color: var(--spk7); } .s8 { color: var(--spk8); } .s0 { color: var(--dim); }
 .line { padding: 3px 0 7px 16px; border-left: 2px solid var(--line); margin-left: 3px; }
 .line.s1 { border-color: color-mix(in srgb, var(--spk1) 45%, transparent); }
 .line.s2 { border-color: color-mix(in srgb, var(--spk2) 45%, transparent); }
 .line.s3 { border-color: color-mix(in srgb, var(--spk3) 45%, transparent); }
 .line.s4 { border-color: color-mix(in srgb, var(--spk4) 45%, transparent); }
+.line.s5 { border-color: color-mix(in srgb, var(--spk5) 45%, transparent); }
+.line.s6 { border-color: color-mix(in srgb, var(--spk6) 45%, transparent); }
+.line.s7 { border-color: color-mix(in srgb, var(--spk7) 45%, transparent); }
+.line.s8 { border-color: color-mix(in srgb, var(--spk8) 45%, transparent); }
 .sme { color: var(--me); border-color: color-mix(in srgb, var(--me) 45%, transparent); }  /* you: the header and your lines' border */
 .orig { color: var(--dim); font-size: 13.5px; }
 .orig .lang { font-size: 10.5px; font-weight: 700; color: var(--faint); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 4px; margin-right: 7px; vertical-align: 1px; }
+.unsure { margin-left: 8px; color: var(--faint); font-size: 12px; font-weight: 400; white-space: nowrap; }  /* a line whose voice is not known (yet) */
 .tr { color: var(--text); font-size: 19px; line-height: 1.4; margin-top: 2px; }
 .solo { color: var(--text); font-size: 19px; line-height: 1.4; }
 .tr.pending { color: var(--faint); font-size: 14px; line-height: calc(19px * 1.4); }  /* a one-line translation then takes no extra room */

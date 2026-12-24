@@ -273,10 +273,11 @@ impl LiveSession {
             return; // it was only "uh"
         }
         let text = rules::apply(&text, &(self.replacements)());
-        let side = self.tracks().map(|t| t.mine(start, end)); // never join you to them
+        let side = self.tracks().map(|t| t.mine(start, end)); // never join you to them...
+        let voice = |a, b| if side == Some(true) { None } else { self.diarizer.voice(a, b) }; // ...nor them to each other
         let (done, waiting) = {
             let mut joiner = self.joiner.lock().unwrap();
-            let done = joiner.add(&text, lang, start, end, side);
+            let done = joiner.add(&text, lang, start, end, side, &voice);
             (done, joiner.waiting())
         };
         self.out(done, waiting);
@@ -411,7 +412,7 @@ impl LiveSession {
         self.closed.1.notify_all();
         let done = self.joiner.lock().unwrap().flush();
         self.out(done, None);
-        self.diarizer.stop(); // a last round labels them
+        self.diarizer.stop(); // the rest of them are labelled
         let translator = self.translator.lock().unwrap().clone();
         if let Some(translator) = translator {
             translator.close();

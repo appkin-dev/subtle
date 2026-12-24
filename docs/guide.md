@@ -194,7 +194,7 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
            │
            └─► the chunk ends ─► the final model listens to it again
                  (Parakeet Ultra by default; vocabulary; word timestamps)
-                      ─► sentences ─► "Me" (microphone) or a meeting speaker (Sortformer)
+                      ─► sentences ─► "Me" (microphone) or a meeting speaker (Nemotron 3 Diarization)
                                     ─► translation (Gemma 4) ─► window + subtle.db + audio.wav
 ```
 
@@ -212,13 +212,14 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
   sentence is yours ("Me") if it is clearly louder on the microphone than in
   the meeting audio (+10 dB). Echo from speakers and a muted microphone are
   not taken for you. Speakers are looked for in the meeting audio only.
-- **Speakers.** Streaming Sortformer labels the last 2 minutes every 5 s, less
-  often where that takes the computer long (at most a minute apart).
-  Numbers carry over between rounds by overlap, and the voices of people who
-  have been quiet for a while are matched by samples. In tests the labels
-  agree with those of the whole recording 95–100% of the time, and a speaker
-  who comes back gets their old number. At most 4 voices at once: in a
-  meeting of more people, someone who comes back may get a new number.
+- **Speakers.** Nemotron 3 Diarization follows the meeting as it goes and
+  remembers every voice it has heard, up to 8: a speaker has one number for the
+  whole meeting, and a label once given does not change. On a graphics card it
+  comes about a second after the voice; on the processor, which cannot do that
+  as people speak, about 30 s after. On three real meetings of 13 to 15 minutes
+  84–97% of the speech got the speaker that the same model gives it when it has
+  the whole recording (nobody checked either by ear). A line whose voice is not
+  known (yet) says "Speaker ?".
 - **Translation** is done by Gemma 4 E4B (Apache 2.0) right on the graphics
   card, ~0.3 s a sentence. On a recording of a real meeting it kept names and
   abbreviations ("MP", "KBO") where TranslateGemma wrote "members of

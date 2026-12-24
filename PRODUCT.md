@@ -83,7 +83,7 @@ Four claims, all confirmed by the owner as what Subtle stands on against Otter, 
 - Parakeet Ultra: the final pass (default; Qwen3-ASR 1.7B is an option);
 - Nemotron streaming: the live preview;
 - Silero VAD: speech detection;
-- Sortformer: speakers, up to 4 at once.
+- Nemotron 3 Diarization: speakers, up to 8 in a meeting.
 
 Gemma 4 E4B in llama.cpp does translation, polishing and notes.
 
