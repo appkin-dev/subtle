@@ -8,18 +8,17 @@ Everything the [README](../README.md) leaves out: the first start, where your da
 
 - Windows:
   [Subtle-x64-setup.exe](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe)
-  (about 8 MB), or the program alone, to run from anywhere without installing:
+  (about 12 MB), or the program alone, to run from anywhere without installing:
   [Subtle-x64.exe](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.exe)
-  (about 28 MB; it does not update itself);
+  (about 73 MB; it does not update itself);
 - Linux:
   [Subtle-amd64.AppImage](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.AppImage)
-  (about 140 MB);
+  (about 98 MB);
 - Mac with Apple silicon:
-  [Subtle-arm64.dmg](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-arm64.dmg);
-  with an Intel processor:
-  [Subtle-x64.dmg](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.dmg).
+  [Subtle-arm64.dmg](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-arm64.dmg)
+  (about 12 MB).
 
-Linux and the Mac with Apple silicon have them since 0.5.0; the Intel Mac's comes
+Linux and the Mac with Apple silicon have them since 0.5.0; an Intel Mac's comes
 with the first version released for it, until then it can be [built from source](development.md#installers). What differs there is
 under [On Linux](#on-linux) and [On a Mac](#on-a-mac): the rest of this guide
 speaks of Windows.
