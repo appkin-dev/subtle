@@ -2086,6 +2086,8 @@ impl Controller {
         }
         self.cancel_unload();
         llm::stop();
+        #[cfg(target_os = "macos")]
+        system::end_with(0); // the shell exits by itself
     }
 
     // ---- the API, by name --------------------------------------------------------

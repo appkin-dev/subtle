@@ -167,6 +167,8 @@ fn main() {
         log::to_file();
         shell::run(args.hidden, args.quit)
     };
+    #[cfg(target_os = "macos")]
+    system::end_with(code);
     std::process::exit(code);
 }
 
