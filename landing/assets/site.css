@@ -1,6 +1,7 @@
 /* subtle.appkin.dev. Subtle's own identity (DESIGN.md): cool graphite, one vermilion signal,
-   the system's font. Every colour is a token from the app's style.css, plus --signal-text:
-   the signal lightened until it reads as text on the ground (4.9:1). */
+   the system's font. The colours are tokens from the app's style.css, with two additions: --signal-text,
+   the signal lightened until it reads as text on the ground (4.9:1), and the light band for notes,
+   which turns the app's paper and ground over. */
 :root {
   --bg: #181a1e;
   --deep: #131519;
@@ -92,7 +93,7 @@ s { text-decoration-thickness: 1.5px; }
 /* ---------- hero ---------- */
 .hero { padding: clamp(40px, 5vw, 72px) 0 clamp(64px, 8vw, 112px); }
 /* the app's own pair: what was said, quiet, and what you read, bright */
-.hero h1 { font-size: clamp(36px, 7.4vw, 96px); font-weight: 650; line-height: 1.04; letter-spacing: -.035em; }
+.hero h1 { font-size: min(8.8vw, 96px); font-weight: 650; line-height: 1.04; letter-spacing: -.035em; }
 .hero h1 span { display: block; }
 .hero h1 .said { color: var(--faint); }
 .hero-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 28px clamp(32px, 6vw, 88px); align-items: end; margin-top: clamp(24px, 2.6vw, 36px); }
@@ -137,7 +138,7 @@ s { text-decoration-thickness: 1.5px; }
 
 /* ---------- sections ---------- */
 .section { padding: clamp(72px, 8vw, 116px) 0; }
-.section h2 { font-size: clamp(32px, 2.6vw + 18px, 56px); font-weight: 650; line-height: 1.08; letter-spacing: -.028em; }
+.section h2 { font-size: min(7.6vw, 2.4vw + 22px, 56px); font-weight: 650; line-height: 1.08; letter-spacing: -.028em; }
 .section h2 span { display: block; }
 .section h3 { font-size: 20px; font-weight: 650; line-height: 1.3; }
 .head { max-width: 860px; }
@@ -148,7 +149,8 @@ s { text-decoration-thickness: 1.5px; }
 
 .pair { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 8fr); gap: clamp(32px, 5vw, 72px); align-items: center; }
 .pair.flip { grid-template-columns: minmax(0, 8fr) minmax(0, 5fr); }
-.pair h2 { font-size: clamp(32px, 1.5vw + 19px, 42px); }
+.pair h2 { font-size: min(7.6vw, 2.4vw + 22px, 42px); }
+@media (min-width: 961px) { .pair h2 { font-size: min(3.2vw, 42px); } }
 .copy p { color: var(--dim); }
 .copy h2 + p { margin-top: 20px; }
 .copy h3 + p { margin-top: 8px; }
@@ -164,6 +166,7 @@ s { text-decoration-thickness: 1.5px; }
 .heard + .typed { margin-top: 20px; }
 .pill { display: inline-flex; align-items: center; gap: 10px; padding: 9px 18px 9px 14px; border: 1px solid var(--line-2); border-radius: 22px; background: var(--bg); color: var(--dim); font-size: 14.5px; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .typed + .pill { margin-top: 32px; }
+.pill-note { margin-top: 12px; color: var(--dim); font-size: 14.5px; }
 .pill svg { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--ok); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 
 /* notes, on paper */
