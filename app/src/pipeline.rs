@@ -10,6 +10,7 @@ use crate::asr::{Callbacks, Models, Role, Transcriber, PREROLL_S, SAMPLE_RATE, S
 use crate::audio::{OnPcm, Source};
 use crate::cleanup::clean;
 use crate::diarize::Diarizer;
+use crate::draft::Drafts;
 use crate::languages;
 use crate::record::Recorder;
 use crate::rules::{self, Rule};
@@ -48,7 +49,10 @@ pub enum Event {
     Partial(u64, String),
     /// its final sentences are out; drop the live text
     Final(u64),
-    Sentence { id: i64, text: String, lang: Option<String> },
+    /// the translation so far of what is being said; "" when there is none any more
+    Draft(String),
+    /// `draft`: its translation so far, until the real one comes
+    Sentence { id: i64, text: String, lang: Option<String>, draft: Option<String> },
     /// text None when skipped or failed
     Translation { id: i64, text: Option<String>, error: Option<String> },
     /// "me" for your mic, else 1, 2, ... in order of appearance in the meeting's audio
@@ -107,6 +111,11 @@ pub struct LiveSession {
     pub target: Option<String>,
     pub translator: Mutex<Option<Arc<Translator>>>,
     joiner: Mutex<Joiner>,
+    drafts: Arc<Mutex<Drafts>>,
+    /// how often they may be made; None: not at all
+    draft_pace: Box<dyn Fn() -> Option<Duration> + Send + Sync>,
+    /// the last line's language
+    last_lang: Mutex<Option<String>>,
     closed: (Mutex<bool>, Condvar),
     /// when the others last spoke
     others_at: Mutex<Instant>,
@@ -137,6 +146,7 @@ impl LiveSession {
         replacements: Box<dyn Fn() -> Vec<Rule> + Send + Sync>,
         translator_ready: Arc<dyn Fn() + Send + Sync>,
         preferred: Vec<String>,
+        draft_pace: Box<dyn Fn() -> Option<Duration> + Send + Sync>,
     ) -> Result<Arc<LiveSession>, String> {
         // With a recorder, every event is saved first: a translation of a line corrected
         // since is out of date, and neither saved nor shown.
@@ -164,14 +174,14 @@ impl LiveSession {
             let models_for_diar = models.clone();
             let speaker_event = on_event.clone();
             let error_event = on_event.clone();
-            let (w1, w2, w3, w4) = (weak.clone(), weak.clone(), weak.clone(), weak.clone());
+            let (w1, w2, w3, w4, w5) = (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone());
             let diarizer = Diarizer::new(
                 Box::new(move || models_for_diar.get(Role::Diar)),
                 Box::new(move |id, n| speaker_event(Event::Speaker { id, who: json!(n) })),
                 Box::new(move |message| error_event(Event::Error(message.to_string()))),
                 Box::new(move || w4.upgrade().is_some_and(|s| s.asr.behind())),
             );
-            let (final_event, error_event) = (on_event.clone(), on_event.clone());
+            let error_event = on_event.clone();
             let asr = Transcriber::new(
                 models,
                 language,
@@ -188,7 +198,11 @@ impl LiveSession {
                             s.sentence(text, lang, start, end);
                         }
                     }),
-                    on_final: Box::new(move |stretch| final_event(Event::Final(stretch))),
+                    on_final: Box::new(move |stretch| {
+                        if let Some(s) = w5.upgrade() {
+                            s.live(stretch, None);
+                        }
+                    }),
                     on_audio: Box::new(move |pcm| {
                         if let Some(s) = w3.upgrade() {
                             s.audio(pcm);
@@ -206,6 +220,9 @@ impl LiveSession {
                 target,
                 translator: Mutex::new(None),
                 joiner: Mutex::new(Joiner::new(JOIN_PAUSE)),
+                drafts: Arc::default(),
+                draft_pace,
+                last_lang: Mutex::new(None),
                 closed: (Mutex::new(false), Condvar::new()),
                 others_at: Mutex::new(Instant::now()),
                 others_said: AtomicUsize::new(0),
@@ -264,7 +281,28 @@ impl LiveSession {
         let language = self.asr.language.lock().unwrap().clone();
         let preferred = self.asr.preferred.lock().unwrap().clone();
         let spoken = languages::spoken(language.as_deref(), &preferred);
-        (self.on_event)(Event::Partial(stretch, clean(text, spoken.as_deref())));
+        self.live(stretch, Some(clean(text, spoken.as_deref())));
+    }
+
+    /// The live text of a stretch changed, or (None) is gone; what is being said is
+    /// translated as it grows.
+    fn live(&self, stretch: u64, text: Option<String>) {
+        let mut drafts = self.drafts.lock().unwrap();
+        drafts.say(stretch, text.as_deref().unwrap_or_default());
+        let silent = drafts.clear_if_silent();
+        (self.on_event)(text.map_or(Event::Final(stretch), |text| Event::Partial(stretch, text)));
+        if silent {
+            (self.on_event)(Event::Draft(String::new()));
+        }
+        let translator = self.translator.lock().unwrap().clone();
+        let Some(translator) = translator else { return };
+        let lang = self.asr.language.lock().unwrap().clone().or_else(|| self.last_lang.lock().unwrap().clone());
+        if languages::base(lang.as_deref()) == languages::base(self.target.as_deref()) {
+            return; // it needs none
+        }
+        if let Some(text) = drafts.due(Instant::now(), &self.draft_pace) {
+            translator.draft(&text, lang.as_deref());
+        }
     }
 
     fn sentence(&self, text: &str, lang: Option<&str>, start: i64, end: i64) {
@@ -289,9 +327,9 @@ impl LiveSession {
             self.emit(&text, lang.as_deref(), start, end);
         }
         if let Some(waiting) = waiting {
-            (self.on_event)(Event::Partial(HELD, waiting)); // shown as live text until the rest of it comes
+            self.live(HELD, Some(waiting)); // shown as live text until the rest of it comes
         } else if any {
-            (self.on_event)(Event::Final(HELD));
+            self.live(HELD, None);
         }
     }
 
@@ -339,7 +377,13 @@ impl LiveSession {
                 (self.on_event)(Event::Error(format!("Not saved to History: {e}")));
             }
         }
-        (self.on_event)(Event::Sentence { id, text: text.to_string(), lang: lang.map(str::to_string) });
+        *self.last_lang.lock().unwrap() = lang.map(str::to_string);
+        {
+            let mut drafts = self.drafts.lock().unwrap(); // held: a draft that comes now is of what follows
+            let draft = drafts.take(text);
+            (self.on_event)(Event::Sentence { id, text: text.to_string(), lang: lang.map(str::to_string), draft });
+            (self.on_event)(Event::Draft(String::new()));
+        }
         if self.tracks().is_some_and(|t| t.mine(start, end)) {
             (self.on_event)(Event::Speaker { id, who: json!("me") });
         } else {
@@ -391,10 +435,16 @@ impl LiveSession {
     pub fn translate(&self) -> bool {
         let mut translator = self.translator.lock().unwrap();
         if let (Some(target), None) = (&self.target, translator.as_ref()) {
-            let on_event = self.on_event.clone();
+            let (on_event, on_draft, drafts) = (self.on_event.clone(), self.on_event.clone(), self.drafts.clone());
             *translator = Some(Translator::new(
                 target,
                 Box::new(move |id, text, error| on_event(Event::Translation { id, text, error })),
+                Some(Box::new(move |source, text| {
+                    let mut drafts = drafts.lock().unwrap();
+                    if drafts.came(source, text) {
+                        on_draft(Event::Draft(text.to_string()));
+                    }
+                })),
                 self.vocabulary.clone(),
                 self.translator_ready.clone(),
                 false,

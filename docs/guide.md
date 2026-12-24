@@ -236,6 +236,13 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s) or to
   too (so "cleanup" is translated as clean-up of data, not of a room). Names
   of products and systems are not translated. Sentences already in the target
   language are not repeated.
+- **A draft while they speak.** A line is translated for good when it is
+  finished, and a long sentence takes 10 s and more to say. So what has been said
+  of it is translated meanwhile and shown dimmed under the live text, then in the
+  line until its translation comes. A draft never holds up a line, and is not
+  saved. On two pieces of recorded meetings the first translation could be read
+  2.3 s after a sentence began with Gemma and 3.3 s with Claude Code (`haiku`)
+  instead of 6.4 s (the median).
 - **Whole sentences.** People pause in the middle of a sentence, and every
   pause used to cut it into fragments that were translated one by one ("It's"
   and "working we have for both" separately). Now an unfinished sentence waits
@@ -268,6 +275,12 @@ Set **Translate to** on **Meeting** to Russian or another language. The original
 stays above its translation. **Files** follows this choice unless you pick a
 separate target there. Choose **Off** to keep just the transcript. A file can
 start translating even if the local model has been unloaded.
+
+**Settings → Translation → While people speak** shows a draft translation under
+the live text. It is on by itself with Gemma on a graphics card. With an API, a CLI
+or Gemma on the processor it is off until you turn it on: a draft is one more
+request, every 3 seconds of speech at most (every second with Gemma), and counts
+toward the usual charges or plan limits.
 
 Open **Settings → Meeting summary and replies** to choose **Live summary**
 and **Suggest replies** separately.
@@ -357,13 +370,14 @@ tells whether you are.
   The JSON schema for notes goes in the text of the request: `wsl.exe` breaks
   quotes in arguments.
 - **Started ahead.** Starting takes Claude Code almost as long as answering a
-  sentence, so one process (~155 MB) waits for the next request: it is started
-  when you press the dictation key, when a meeting or a file starts that needs
-  the language model, and after each short request. It gets one request, answers
-  and ends, so requests never see each other. It ends without one after 5
-  minutes, when the models are unloaded, when you choose another language model
-  and with Subtle. If it turns out not to answer, the request goes to a new
-  process. Codex takes its request only as it starts: nothing is started ahead.
+  sentence, so processes (~155 MB each) wait for the next requests: one from when
+  you press the dictation key; two, and a third for drafts, from when a meeting or
+  a file starts that needs the language model. After each short request another
+  takes the place of the one it used. A process gets one request, answers and
+  ends, so requests never see each other. It ends without one after 5 minutes,
+  when the models are unloaded, when you choose another language model and with
+  Subtle. If it turns out not to answer, the request goes to a new process. Codex
+  takes its request only as it starts: nothing is started ahead.
 - **At once.** Up to two lines of a meeting or a file are translated at the same
   time (an API: four, one on your own computer: one, Gemma: two).
 - **Speed.** Through WSL a sentence takes 0.8–3 s with Claude Code (`haiku`),
@@ -425,6 +439,7 @@ neither downloaded nor loaded, and all of it works where Gemma does not
 | Meeting hotkey | `Ctrl + Alt + M` (start/stop in the background) |
 | Dictation | `Ctrl + Shift + Space`, hold (or "Toggle" mode); Esc cancels |
 | Translation of meetings / files / dictation | asked on the first start / same as meetings / English |
+| Draft translation while people speak | on with local Gemma on a graphics card, off otherwise |
 | Reply suggestions / reply language | off / English |
 | Live summary | on with local Gemma or enabled suggestions; off with Gemma on the processor |
 | Vocabulary | terms for the final model (Zloud, AJI, names) |

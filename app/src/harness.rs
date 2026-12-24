@@ -443,36 +443,38 @@ fn command(h: &Harness, found: &Found, effort: Option<&str>) -> Vec<String> {
     command
 }
 
-// ---- one started ahead ----------------------------------------------------------------
+// ---- started ahead ----------------------------------------------------------------
 
 static SPARES: Spares = Spares::new();
 
-/// A short request may come soon (the dictation key is down, a meeting starts): have a
-/// process waiting for it. Returns at once; nothing for Codex, which takes its request
-/// only at the start, or before the CLI is found.
-pub fn prepare(h: &Harness) {
+/// Short requests may come soon, `at_once` of them together (one when the dictation key is
+/// down, more in a meeting): have a process waiting for each. Returns at once; nothing for
+/// Codex, which takes its request only at the start, or before the CLI is found.
+pub fn prepare(h: &Harness, at_once: usize) {
     if h.id != "claude-code" || h.problem().is_some() {
         return;
     }
     if let Some(found) = looked().and_then(|s| s.get(&h.id).cloned()) {
-        SPARES.prepare(&command(h, &found, Some(SHORT)));
+        SPARES.prepare(&command(h, &found, Some(SHORT)), at_once);
     }
 }
 
-/// End the process that waits, if any: the CLI is not in use now. A request under way
+/// End the processes that wait, if any: the CLI is not in use now. A request under way
 /// goes on, and starts no other after it.
 pub fn rest() {
     SPARES.rest();
 }
 
-/// The Claude Code process started ahead, at most one.
+/// The Claude Code processes started ahead, all of one command.
 struct Spares(Mutex<Kept>);
 
 struct Kept {
-    spare: Option<Spare>,
-    /// rest() calls so far: a request that sees it change starts no spare after itself
+    spares: Vec<Spare>,
+    /// as many as this, the most asked for since the last rest()
+    want: usize,
+    /// rest() calls so far: a request that sees it change starts none after itself
     rests: u64,
-    /// a thread ends the spare in time
+    /// a thread ends them in time
     watched: bool,
 }
 
@@ -491,29 +493,37 @@ impl Spare {
 
 impl Spares {
     const fn new() -> Spares {
-        Spares(Mutex::new(Kept { spare: None, rests: 0, watched: false }))
+        Spares(Mutex::new(Kept { spares: Vec::new(), want: 0, rests: 0, watched: false }))
     }
 
     fn kept(&self) -> MutexGuard<'_, Kept> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn prepare(&'static self, command: &[String]) {
-        let rests = self.kept().rests;
+    fn prepare(&'static self, command: &[String], want: usize) {
+        let rests = {
+            let mut kept = self.kept();
+            kept.want = kept.want.max(want); // a dictation takes none from a meeting
+            kept.rests
+        };
         self.start(command, rests);
     }
 
-    /// Start a spare for `command` unless one waits, or rest() came since `rests`.
+    /// Start as many for `command` as are wanted and do not wait yet, unless rest() came
+    /// since `rests`. Another command's are ended.
     fn start(&'static self, command: &[String], rests: u64) {
         let mut kept = self.kept();
-        if kept.rests != rests || kept.spare.as_mut().is_some_and(|s| s.command == command && s.fresh()) {
+        if kept.rests != rests {
             return;
         }
+        let old: Vec<Spare> = kept.spares.extract_if(.., |s| s.command != command || !s.fresh()).collect();
         let refs: Vec<&str> = command.iter().map(String::as_str).collect();
-        // one that does not start is reported by the request that needs it
-        let new = launch(&refs, true).ok().map(|process| Spare { command: command.to_vec(), at: SystemTime::now(), process });
-        let old = std::mem::replace(&mut kept.spare, new);
-        if kept.spare.is_some() && !kept.watched {
+        while kept.spares.len() < kept.want {
+            // one that does not start is reported by the request that needs it
+            let Ok(process) = launch(&refs, true) else { break };
+            kept.spares.push(Spare { command: command.to_vec(), at: SystemTime::now(), process });
+        }
+        if !kept.spares.is_empty() && !kept.watched {
             kept.watched = true;
             std::thread::spawn(move || self.watch());
         }
@@ -521,13 +531,13 @@ impl Spares {
         drop(old); // ended here, not under the lock
     }
 
-    /// End the spare once it is old, or dead. Until there is none.
+    /// End each spare once it is old, or dead. Until there are none.
     fn watch(&self) {
         loop {
             std::thread::sleep(Duration::from_secs(5));
             let mut kept = self.kept();
-            let old = if kept.spare.as_mut().is_some_and(|s| !s.fresh()) { kept.spare.take() } else { None };
-            let more = kept.spare.is_some();
+            let old: Vec<Spare> = kept.spares.extract_if(.., |s| !s.fresh()).collect();
+            let more = !kept.spares.is_empty();
             kept.watched = more;
             drop(kept);
             drop(old);
@@ -541,22 +551,23 @@ impl Spares {
         let old = {
             let mut kept = self.kept();
             kept.rests += 1;
-            kept.spare.take()
+            kept.want = 0;
+            std::mem::take(&mut kept.spares)
         };
         drop(old);
     }
 
-    /// Ask `text` of the spare if it is one of `command`, else of a new process; `next`:
-    /// then start another spare. A spare that fails costs time, never the request: a new
-    /// process is asked the same. Requests at once each have a process of their own.
+    /// Ask `text` of a spare if there is one of `command`, else of a new process; `next`:
+    /// then start another in its place. A spare that fails costs time, never the request: a
+    /// new process is asked the same. Requests at once each have a process of their own.
     fn ask(&'static self, command: &[String], text: &str, timeout: Duration, next: bool) -> Result<Output, Ran> {
         let deadline = Instant::now() + timeout;
         let mut request = json!({"type": "user", "message": {"role": "user", "content": text}}).to_string();
         request.push('\n');
         let (spare, rests) = {
             let mut kept = self.kept();
-            let ours = kept.spare.as_ref().is_some_and(|s| s.command == command);
-            (if ours { kept.spare.take() } else { None }, kept.rests)
+            let first = kept.spares.iter().position(|s| s.command == command); // the one started first
+            (first.map(|i| kept.spares.remove(i)), kept.rests)
         };
         let mut done = None;
         if let Some(mut spare) = spare.and_then(|mut s| s.fresh().then_some(s)) {
@@ -862,7 +873,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn waiting(spares: &Spares) -> bool {
-        spares.kept().spare.is_some()
+        !spares.kept().spares.is_empty()
     }
 
     #[cfg(target_os = "linux")]
@@ -871,12 +882,21 @@ mod tests {
         static SPARES: Spares = Spares::new();
         let (command, log) = fake("takes", ANSWER);
         let ask = || claude_answer(&SPARES.ask(&command, "hi", Duration::from_secs(10), true).ok().unwrap()).unwrap();
-        SPARES.prepare(&command);
-        SPARES.prepare(&command); // one is enough
+        SPARES.prepare(&command, 1);
+        SPARES.prepare(&command, 1); // one is enough
         soon("the spare starts", || started(&log).len() == 1);
         assert_eq!(ask(), format!("by {}", started(&log)[0]));
         soon("the next one starts", || waiting(&SPARES) && started(&log).len() == 2);
         assert_eq!(ask(), format!("by {}", started(&log)[1]));
+        // two wanted: both are there for two at once
+        soon("the next one starts", || started(&log).len() == 3);
+        SPARES.prepare(&command, 2);
+        soon("the second starts", || started(&log).len() == 4);
+        let mut by: Vec<String> = std::thread::scope(|s| [s.spawn(ask), s.spawn(ask)].map(|t| t.join().unwrap()).to_vec());
+        by.sort();
+        let mut waited: Vec<String> = started(&log)[2..4].iter().map(|pid| format!("by {pid}")).collect();
+        waited.sort();
+        assert_eq!(by, waited);
         // several at once: each has its own
         let mut by: Vec<String> = std::thread::scope(|s| (0..4).map(|_| s.spawn(ask)).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect());
         by.sort();
@@ -897,28 +917,28 @@ mod tests {
         // another model's: not this request's
         let (other, other_log) = fake("other", ANSWER);
         let (command, log) = fake("bad", ANSWER);
-        SPARES.prepare(&other);
+        SPARES.prepare(&other, 1);
         soon("the other starts", || started(&other_log).len() == 1);
         assert!(SPARES.ask(&command, "hi", Duration::from_secs(10), false).is_ok());
         assert_eq!(started(&other_log).len(), 1);
         // dead
-        SPARES.prepare(&command);
+        SPARES.prepare(&command, 1);
         soon("the spare starts", || started(&log).len() == 2);
         assert!(!alive(&started(&other_log)[0]), "replaced");
-        SPARES.kept().spare.as_mut().unwrap().process.child.kill().unwrap();
+        SPARES.kept().spares[0].process.child.kill().unwrap();
         assert!(claude_answer(&SPARES.ask(&command, "hi", Duration::from_secs(10), false).ok().unwrap()).is_ok());
         // the first to start fails, as if signed out then
         let (command, log) = fake("signed-out", &format!(r#"if [ $(wc -l < '{}') = 1 ]; then echo '{{"type":"result","is_error":true,"result":"Not logged in"}}'; else {ANSWER}; fi"#, "LOG"));
         let command: Vec<String> = command.iter().map(|c| c.replace("LOG", &log.display().to_string())).collect();
-        SPARES.prepare(&command);
+        SPARES.prepare(&command, 1);
         soon("the spare starts", || started(&log).len() == 1);
         assert!(claude_answer(&SPARES.ask(&command, "hi", Duration::from_secs(10), false).ok().unwrap()).is_ok());
         assert_eq!(started(&log).len(), 2);
         // too old
-        SPARES.prepare(&command);
+        SPARES.prepare(&command, 1);
         soon("the spare starts", || started(&log).len() == 3);
-        SPARES.kept().spare.as_mut().unwrap().at -= SPARE_LIFE;
-        SPARES.prepare(&command);
+        SPARES.kept().spares[0].at -= SPARE_LIFE;
+        SPARES.prepare(&command, 1);
         soon("a new one starts", || started(&log).len() == 4);
         assert!(!alive(&started(&log)[2]));
         SPARES.rest();

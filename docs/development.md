@@ -22,7 +22,7 @@ The parts, by file (in `app/src`):
 | `main.rs` | the command line: the app, `--browser`, `--file`, `--devices`, `--probe`, `mcp` |
 | `shell.rs`, `update.rs` | the window, the tray, autostart, single instance, the updater |
 | `controller.rs`, `server.rs` | the app behind the page, and the page's server (token, Host and Origin checked) |
-| `asr.rs`, `pipeline.rs`, `diarize.rs`, `segmenter.rs` | two-pass recognition, a meeting, speakers, sentences |
+| `asr.rs`, `pipeline.rs`, `diarize.rs`, `segmenter.rs`, `draft.rs` | two-pass recognition, a meeting, speakers, sentences, what is translated while it is said |
 | `audio.rs`, `resample.rs` | devices (cpal: WASAPI with loopback on Windows), mixing, levelling, 16 kHz |
 | `llm.rs`, `cloud.rs`, `harness.rs`, `translate.rs` | the language model: llama-server, an API, Claude Code or Codex |
 | `notes.rs`, `replies.rs`, `writing.rs`, `dictation.rs` | notes, summaries and drafts, rewriting, dictation |

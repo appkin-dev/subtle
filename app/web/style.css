@@ -144,6 +144,8 @@ option { background: var(--panel); }
 .unsure { margin-left: 8px; color: var(--faint); font-size: 12px; font-weight: 400; white-space: nowrap; }  /* a line whose voice is not known (yet) */
 .tr { color: var(--text); font-size: 19px; line-height: 1.4; margin-top: 2px; }
 .solo { color: var(--text); font-size: 19px; line-height: 1.4; }
+.tr.draft { color: var(--dim); }  /* the translation so far */
+.live .tr.draft { font-style: normal; margin-left: 17px; }
 .tr.pending { color: var(--faint); font-size: 14px; line-height: calc(19px * 1.4); }  /* a one-line translation then takes no extra room */
 .tr.pending::after { content: "…"; animation: blink 1s steps(2) infinite; }
 /* correcting a line: click its text (Feed.edit); the rule the correction suggests shows below it */

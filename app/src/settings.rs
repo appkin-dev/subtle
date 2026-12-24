@@ -18,6 +18,7 @@ pub static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         "target_language": null,     // translation target; null = transcribe only. The welcome asks
         "file_target": "meeting",    // follow meetings, a separate language, or null for transcription only
         "live_summary": null,        // automatic locally or when the user opted into live replies
+        "draft_translation": null,   // translate what is still being said; null: with the local model only
         "reply_enabled": false,      // opt in to additional model requests during calls and after recording
         "reply_language": "en",      // the two drafts
         "reply_translation": null,   // summary and translations follow the transcript target by default
@@ -121,6 +122,9 @@ impl Settings {
             let replies = values.get("reply_enabled").and_then(Value::as_bool).unwrap_or(false);
             return Value::Bool(local || replies);
         }
+        if key == "draft_translation" && values.get(key).is_none_or(Value::is_null) {
+            return Value::Bool(values.get("llm_provider").and_then(Value::as_str) == Some("local"));
+        }
         values.get(key).cloned().unwrap_or(Value::Null)
     }
 
@@ -145,7 +149,9 @@ impl Settings {
     pub fn snapshot(&self) -> Map<String, Value> {
         let values = self.values.lock().unwrap();
         let mut out = values.clone();
-        out.insert("live_summary".into(), Self::value(&values, "live_summary"));
+        for key in ["live_summary", "draft_translation"] {
+            out.insert(key.into(), Self::value(&values, key));
+        }
         out
     }
 
@@ -163,7 +169,7 @@ impl Settings {
                 return Err("Choose a supported language".into());
             }
         }
-        for key in ["reply_enabled", "live_summary"] {
+        for key in ["reply_enabled", "live_summary", "draft_translation"] {
             if changes.get(key).is_some_and(|v| !v.is_boolean()) {
                 return Err("Choose whether to enable the meeting feature".into());
             }
@@ -268,6 +274,9 @@ mod tests {
         assert!(s.bool("welcome_done"));
         assert!(s.bool("live_summary"), "on with the local model");
         assert!(!s.picked("live_summary"), "by itself");
+        assert!(s.bool("draft_translation"));
+        s.update(&json!({"llm_provider": "claude-code"}).as_object().unwrap().clone()).unwrap();
+        assert!(!s.bool("draft_translation"), "requests that count against a plan are asked for");
         s.update(&json!({"live_summary": true}).as_object().unwrap().clone()).unwrap();
         assert!(s.picked("live_summary"));
     }

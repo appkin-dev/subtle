@@ -23,6 +23,7 @@ mod cleanup;
 mod cloud;
 mod controller;
 mod diarize;
+mod draft;
 mod dictation;
 mod difflib;
 mod files;
@@ -267,7 +268,7 @@ fn run_file(args: &Args) -> i32 {
     let on_event = Arc::new(move |event: pipeline::Event| {
         let stamp = format!("{:6.2}s", start.elapsed().as_secs_f64());
         match event {
-            pipeline::Event::Sentence { id, text, lang } => {
+            pipeline::Event::Sentence { id, text, lang, .. } => {
                 println!("{stamp}  [{}] {text}", lang.as_deref().unwrap_or("?"));
                 s.lock().unwrap().push((id, None, text));
                 if translating {
@@ -278,6 +279,7 @@ fn run_file(args: &Args) -> i32 {
                 let took = p.lock().unwrap().remove(&id).map_or(0.0, |t| t.elapsed().as_secs_f64());
                 println!("{stamp}   -> {}  (+{took:.2}s)", text.or(error).unwrap_or_else(|| "(same language)".into()));
             }
+            pipeline::Event::Draft(text) if !text.is_empty() => println!("{stamp}   ~> {text}"),
             pipeline::Event::Speaker { id, who } => {
                 if let Some(line) = s.lock().unwrap().iter_mut().find(|l| l.0 == id) {
                     line.1 = Some(who.clone());
@@ -307,7 +309,7 @@ fn run_file(args: &Args) -> i32 {
         Ok(Box::new(Shared(file)))
     });
     let vocabulary: Vec<String> = args.vocab.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
-    let session = pipeline::LiveSession::new(models, make, args.lang.clone(), target, on_event, None, vocabulary, Box::new(Vec::new), Arc::new(|| {}), Vec::new())
+    let session = pipeline::LiveSession::new(models, make, args.lang.clone(), target, on_event, None, vocabulary, Box::new(Vec::new), Arc::new(|| {}), Vec::new(), Box::new(llm::draft_pace))
         .and_then(|session| session.start().map(|_| session));
     let session = match session {
         Ok(session) => session,

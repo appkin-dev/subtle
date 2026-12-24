@@ -121,6 +121,8 @@ pub fn translate(text: &str, lang: Option<&str>, target: &str, earlier: &[String
 }
 
 pub type OnResult = Box<dyn Fn(i64, Option<String>, Option<String>) + Send + Sync>;
+/// a text still being said, and its translation
+pub type OnDraft = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 /// One request: the line, its language, the lines before it and the time it may take.
 type Request = Box<dyn Fn(&Job, &[String]) -> Result<String, LlmError> + Send + Sync>;
@@ -144,7 +146,7 @@ const WORKERS: usize = 4;
 /// in its queue. The local model has a slot more than this, for a summary or a dictation
 /// (on the processor too two lines at once are done 40% sooner than one by one); a CLI is
 /// a process of ~155 MB each.
-fn at_once() -> usize {
+pub fn at_once() -> usize {
     match llm::remote() {
         Some(Remote::Api(p)) if crate::net::is_local(&p.url) => 1,
         Some(Remote::Api(_)) => WORKERS,
@@ -177,6 +179,14 @@ struct Queue {
     misses: u32,
     missed: Option<(Instant, String)>,
     given_up: bool,
+    /// what is being said now, to be translated once no line waits: the latest only
+    draft: Option<Job>,
+    drafting: bool,
+}
+
+enum Work {
+    Line(Job),
+    Draft(Job),
 }
 
 struct Shared {
@@ -186,6 +196,7 @@ struct Shared {
     patient: bool,
     request: Request,
     on_result: OnResult,
+    on_draft: Option<OnDraft>,
 }
 
 /// Translates sentences on its own threads, a few at once: started in arrival order,
@@ -198,14 +209,29 @@ pub struct Translator {
 }
 
 impl Translator {
-    pub fn new(target: &str, on_result: OnResult, terms: Vec<String>, ready: Arc<dyn Fn() + Send + Sync>, patient: bool) -> Arc<Translator> {
+    pub fn new(
+        target: &str,
+        on_result: OnResult,
+        on_draft: Option<OnDraft>,
+        terms: Vec<String>,
+        ready: Arc<dyn Fn() + Send + Sync>,
+        patient: bool,
+    ) -> Arc<Translator> {
         let to = target.to_string();
         let request: Request = Box::new(move |job, context| translate(&job.text, job.lang.as_deref(), &to, context, TIMEOUT, &terms));
-        Translator::with(target, on_result, ready, patient, request)
+        Translator::with(target, on_result, on_draft, ready, patient, request)
     }
 
-    fn with(target: &str, on_result: OnResult, ready: Arc<dyn Fn() + Send + Sync>, patient: bool, request: Request) -> Arc<Translator> {
-        let shared = Arc::new(Shared { queue: Mutex::default(), changed: Condvar::new(), target: target.to_string(), patient, request, on_result });
+    fn with(
+        target: &str,
+        on_result: OnResult,
+        on_draft: Option<OnDraft>,
+        ready: Arc<dyn Fn() + Send + Sync>,
+        patient: bool,
+        request: Request,
+    ) -> Arc<Translator> {
+        let shared =
+            Arc::new(Shared { queue: Mutex::default(), changed: Condvar::new(), target: target.to_string(), patient, request, on_result, on_draft });
         let once: Arc<OnceLock<()>> = Arc::default();
         let threads = (0..WORKERS)
             .map(|_| {
@@ -240,6 +266,13 @@ impl Translator {
         q.submitted += 1;
         q.jobs.push_back(Job { id, text: text.to_string(), lang: lang.map(str::to_string), context });
         drop(q);
+        self.shared.changed.notify_all();
+    }
+
+    /// Translate `text`, which is still being said, unless lines keep the language model
+    /// busy; a newer one takes its place. It counts for nothing: no line waits for it.
+    pub fn draft(&self, text: &str, lang: Option<&str>) {
+        self.shared.queue().draft = Some(Job { id: 0, text: text.to_string(), lang: lang.map(str::to_string), context: Vec::new() });
         self.shared.changed.notify_all();
     }
 
@@ -295,7 +328,14 @@ impl Shared {
     }
 
     fn work(&self) {
-        while let Some(job) = self.next() {
+        while let Some(work) = self.next() {
+            let job = match work {
+                Work::Line(job) => job,
+                Work::Draft(job) => {
+                    self.draft(&job);
+                    continue;
+                }
+            };
             // any failure costs this line, never the translator
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.line(&job)));
             let result = result.unwrap_or_else(|_| Err(LlmError::Failed("Translation: an internal error (see subtle.log)".into())));
@@ -312,17 +352,36 @@ impl Shared {
         }
     }
 
-    /// The next line, once there is one and room for it; None when closed and empty.
-    fn next(&self) -> Option<Job> {
+    /// What cannot be translated now is not reported: its line will say.
+    fn draft(&self, job: &Job) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.request)(job, &[])));
+        self.queue().drafting = false;
+        self.changed.notify_all();
+        if let (Ok(Ok(text)), Some(on_draft)) = (result, &self.on_draft) {
+            if !same(&job.text, &text) {
+                on_draft(&job.text, &text);
+            }
+        }
+    }
+
+    /// The next line, once there is one and room for it, or else a draft; None when closed and empty.
+    fn next(&self) -> Option<Work> {
         let mut q = self.queue();
         loop {
             // asked each time: another model may be chosen during a meeting
             if !q.jobs.is_empty() && q.running < at_once() {
                 q.running += 1;
-                return q.jobs.pop_front();
+                return q.jobs.pop_front().map(Work::Line);
             }
             if q.closed && q.jobs.is_empty() {
                 return None;
+            }
+            // not to a model that does not answer: a line finds out when it does again
+            if q.jobs.is_empty() && q.running == 0 && !q.drafting && !q.closed && q.misses == 0 {
+                if let Some(job) = q.draft.take() {
+                    q.drafting = true;
+                    return Some(Work::Draft(job));
+                }
             }
             q = self.changed.wait(q).unwrap_or_else(|e| e.into_inner());
         }
@@ -428,7 +487,7 @@ mod tests {
     fn translator(patient: bool, request: Request) -> (Arc<Translator>, Results) {
         let results: Results = Arc::default();
         let to = results.clone();
-        let t = Translator::with("en", Box::new(move |id, text, error| to.lock().unwrap().push((id, text, error))), Arc::new(|| {}), patient, request);
+        let t = Translator::with("en", Box::new(move |id, text, error| to.lock().unwrap().push((id, text, error))), None, Arc::new(|| {}), patient, request);
         (t, results)
     }
 
@@ -460,6 +519,40 @@ mod tests {
         asked.sort();
         let context = |lines: &[&str]| lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
         assert_eq!(asked, [(1, context(&[])), (2, context(&["Раз."])), (3, context(&[])), (4, context(&["Два.", "и три"]))]);
+    }
+
+    #[test]
+    fn a_draft_waits_for_the_lines_and_only_the_latest_is_made() {
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        let drafts: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let to = drafts.clone();
+        let t = Translator::with(
+            "en",
+            Box::new(|_, _, _| {}),
+            Some(Box::new(move |source, text| to.lock().unwrap().push((source.into(), text.into())))),
+            Arc::new(|| {}),
+            false,
+            Box::new(move |job, _| {
+                log.lock().unwrap().push(job.text.clone());
+                std::thread::sleep(Duration::from_millis(100));
+                Ok("translated".into())
+            }),
+        );
+        t.submit(1, "Раз.", Some("ru-RU"));
+        for text in ["и вот", "и вот мы", "и вот мы здесь"] {
+            t.draft(text, None);
+        }
+        t.join(Duration::from_secs(5));
+        for _ in 0..200 {
+            if !drafts.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*drafts.lock().unwrap(), [("и вот мы здесь".to_string(), "translated".to_string())]);
+        assert_eq!(asked.lock().unwrap().last().map(String::as_str), Some("и вот мы здесь"));
+        assert_eq!(asked.lock().unwrap().len(), 2);
     }
 
     #[test]

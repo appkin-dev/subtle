@@ -129,6 +129,8 @@ struct State {
     reply_job: bool,
     reply: Option<Value>,
     partials: BTreeMap<u64, String>,
+    /// their translation so far
+    draft: String,
     devices: Vec<Device>,
     device_error: Option<String>,
     default_speakers: Option<String>,
@@ -197,6 +199,7 @@ impl Controller {
                 reply_job: false,
                 reply: None,
                 partials: BTreeMap::new(),
+                draft: String::new(),
                 devices: Vec::new(),
                 device_error: None,
                 default_speakers: None,
@@ -545,7 +548,8 @@ impl Controller {
     /// Start the language model, downloading it on first use.
     pub fn prepare_translator(&self) {
         if llm::running() {
-            llm::warm();
+            // a meeting's lines, and its drafts
+            llm::warm(crate::translate::at_once() + usize::from(self.drafts()));
             return;
         }
         self.lock().translator = "loading".into();
@@ -738,7 +742,7 @@ impl Controller {
     /// in Settings tries again, not every dictation.
     pub fn prepare_llm(&self) {
         if llm::remote().is_some() {
-            return llm::warm();
+            return llm::warm(1);
         }
         {
             let s = self.lock();
@@ -866,6 +870,7 @@ impl Controller {
             }
         });
         let me = self.me.clone();
+        let for_drafts = self.me.clone();
         let session = LiveSession::new(
             models.clone(),
             make_source,
@@ -877,6 +882,7 @@ impl Controller {
             Box::new(move || me.upgrade().map(|c| rules::from_json(&c.settings.get("replacements"))).unwrap_or_default()),
             translator_ready,
             preferred,
+            Box::new(move || for_drafts.upgrade().filter(|c| c.drafts()).and_then(|_| llm::draft_pace())),
         )
         .and_then(|session| session.start().map(|_| session));
         let session = match session {
@@ -893,6 +899,7 @@ impl Controller {
             st.stops_at = None;
             st.translating = session.translator.lock().unwrap().is_some();
             st.partials.clear();
+            st.draft.clear();
         }
         let wants_llm = target.is_some()
             || ((self.summarizes() || s.get("reply_enabled").and_then(Value::as_bool).unwrap_or(false)) && llm::chosen());
@@ -937,6 +944,7 @@ impl Controller {
             let mut s = self.lock();
             s.stopping = false;
             s.partials.clear();
+            s.draft.clear();
         }
         let recorder = session.recorder.clone().expect("a meeting has a recorder");
         self.emit("session", json!({"started": false, "id": recorder.id, "folder": recorder.folder.to_string_lossy(), "recap": recap}));
@@ -1033,9 +1041,13 @@ impl Controller {
                     s.partials.remove(stretch);
                     ("final", json!({"stretch": stretch}), false)
                 }
-                Event::Sentence { id, text, lang } => {
+                Event::Draft(text) => {
+                    s.draft = text.clone();
+                    ("draft", json!({"text": text}), false)
+                }
+                Event::Sentence { id, text, lang, draft } => {
                     let line = json!({"id": id, "session": session_id, "text": text, "lang": lang, "speaker": null,
-                        "translation": if s.translating { json!("") } else { Value::Null }, "at": now() - s.session_started});
+                        "translation": if s.translating { json!("") } else { Value::Null }, "draft": draft, "at": now() - s.session_started});
                     s.lines.push(line.clone());
                     let excess = s.lines.len().saturating_sub(KEEP_LINES);
                     s.lines.drain(..excess);
@@ -1093,6 +1105,12 @@ impl Controller {
         if s.reply.take().is_some() {
             self.emit("reply", json!({"result": null}));
         }
+    }
+
+    /// What is still being said is translated too: as the summary, by itself only where it
+    /// is quick and free.
+    fn drafts(&self) -> bool {
+        self.settings.bool("draft_translation") && (self.settings.picked("draft_translation") || !llm::slow())
     }
 
     /// The live summary runs. On by itself (settings.rs), it does not where the model is on
@@ -1249,10 +1267,10 @@ impl Controller {
     // ---- state, settings ------------------------------------------------------
 
     pub fn api_state(&self) -> ApiResult {
-        let (lines, partials, reply, update) = {
+        let (lines, partials, draft, reply, update) = {
             let s = self.lock();
             let partials: Map<String, Value> = s.partials.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-            (s.lines.clone(), partials, s.reply.clone(), s.update.clone())
+            (s.lines.clone(), partials, s.draft.clone(), s.reply.clone(), s.update.clone())
         };
         let gpu = system::gpu().map(|(name, memory)| json!({"name": name, "memory": memory}));
         Ok(json!({
@@ -1267,6 +1285,7 @@ impl Controller {
             "lines": lines,
             "reply": reply,
             "partials": partials,
+            "draft": draft,
             "sessions": self.sessions(None, None)?,
             "dictations": self.dictations()?,
             "update": update,
@@ -1281,11 +1300,12 @@ impl Controller {
     }
 
     /// The settings as the window sees them: with what it may show of the API keys, and the
-    /// live summary off where it does not run by itself.
+    /// live summary and the drafts off where they do not run by themselves.
     pub fn public_settings(&self) -> Value {
         let mut settings = self.settings.snapshot();
         settings.insert("llm_keys".into(), cloud::hints());
         settings.insert("live_summary".into(), json!(self.summarizes()));
+        settings.insert("draft_translation".into(), json!(self.drafts()));
         Value::Object(settings)
     }
 

@@ -535,10 +535,20 @@ fn serve(stops: u64, exe: &Path, file: &Path, cpu: Option<String>) -> Result<(),
     Ok(())
 }
 
-/// A CLI that answers may be asked soon: have it started. Nothing for the others.
-pub fn warm() {
+/// How often what is still being said may be translated: a graphics card here is free, a
+/// request elsewhere counts against a plan or costs money.
+const DRAFTS_LOCAL: Duration = Duration::from_secs(1);
+const DRAFTS_REMOTE: Duration = Duration::from_secs(3);
+
+pub fn draft_pace() -> Option<Duration> {
+    chosen().then(|| if local() { DRAFTS_LOCAL } else { DRAFTS_REMOTE })
+}
+
+/// A CLI that answers may be asked soon, `at_once` requests together: have it started.
+/// Nothing for the others.
+pub fn warm(at_once: usize) {
     if let Some(Remote::Cli(h)) = remote() {
-        harness::prepare(&h);
+        harness::prepare(&h, at_once);
         if remote() != Some(Remote::Cli(h)) {
             harness::rest(); // another was chosen meanwhile
         }

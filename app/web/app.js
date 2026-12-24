@@ -7,7 +7,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const S = {
   view: "meeting",
   settings: {}, status: {}, devices: {}, models: [], languages: { speech: {}, target: {} },
-  lines: [], partials: {}, sessions: [], moreSessions: false, dictation: [], downloads: {},
+  lines: [], partials: {}, draft: "", sessions: [], moreSessions: false, dictation: [], downloads: {},
   file: { lines: [], name: "", stage: "", progress: 0, running: false },
   providers: [], llmTest: null, platform: "", error: "", folder: "",
   harnesses: [], found: null, looking: false,  // agent CLIs (subtle/harness.py); which are installed, once looked
@@ -85,9 +85,10 @@ class Feed {
   constructor(el, emptyHTML = "") {  // emptyHTML: what an empty feed shows, inside .empty-state
     this.el = el; this.emptyHTML = emptyHTML; this.entries = new Map();
     this.live = Object.assign(document.createElement("div"), { className: "live", hidden: true });
+    this.live.innerHTML = `<span></span><div class="tr draft" hidden></div>`;  // what is being said, its translation so far
     this.empty = null;
     this.session = null;  // where the lines are stored, for corrections; meeting and file lines carry their own
-    this.lines = []; this.liveText = "";
+    this.lines = []; this.liveText = this.draftText = "";
     el.replaceChildren(this.live);
     el.onclick = (e) => this.click(e);  // not addEventListener: a Feed made anew on this element takes over
   }
@@ -98,8 +99,8 @@ class Feed {
     if (this.empty) this.empty.innerHTML = html;
   }
 
-  sync(lines, live = "") {
-    this.lines = lines; this.liveText = live;
+  sync(lines, live = "", draft = "") {
+    this.lines = lines; this.liveText = live; this.draftText = draft;
     const ids = new Set(lines.map((l) => l.id));
     for (const [id, entry] of this.entries) if (!ids.has(id)) { entry.el.remove(); this.entries.delete(id); }
     let at = this.el.firstChild, group;  // `group`: the speaker of the block being built
@@ -113,7 +114,10 @@ class Feed {
       if (entry.el === at) at = at.nextSibling; else this.el.insertBefore(entry.el, at);
       this.draw(entry, ln, head, ln.speaker, ln.speaker == null && group != null);
     });
-    if (this.live.textContent !== live) this.live.textContent = live;
+    const [said, translated] = this.live.children;
+    if (said.textContent !== live) said.textContent = live;
+    if (translated.textContent !== draft) translated.textContent = draft;
+    translated.hidden = !draft;
     this.live.hidden = !live;
     const empty = !lines.length && !live && this.emptyHTML;
     if (empty && !this.empty) {
@@ -125,7 +129,7 @@ class Feed {
   draw(entry, ln, head, speaker, unsure) {
     entry.line = ln;
     if (entry.editing) return;  // redrawing would drop the correction being typed; it catches up after
-    const key = JSON.stringify([ln.text, ln.lang, ln.translation, ln.at, head, speaker, unsure, ln.proposal]);
+    const key = JSON.stringify([ln.text, ln.lang, ln.translation, ln.draft, ln.at, head, speaker, unsure, ln.proposal]);
     if (entry.key === key) return;
     entry.key = key;
     const cls = spk(speaker);
@@ -135,7 +139,7 @@ class Feed {
     const text = `<span class="txt">${esc(ln.text)}</span>${unsure ? `<span class="unsure">Speaker ?</span>` : ""}`;
     const body = ln.translation === null ? `<div class="solo">${text}</div>`
       : `<div class="orig">${lang}${text}</div>` + (ln.translation
-        ? `<div class="tr">${esc(ln.translation)}</div>` : `<div class="tr pending">translating</div>`);
+        ? `<div class="tr">${esc(ln.translation)}</div>` : ln.draft ? `<div class="tr draft">${esc(ln.draft)}</div>` : `<div class="tr pending">translating</div>`);
     const rule = ln.proposal;  // the correction rule the last edit suggests (api_edit_sentence)
     const propose = rule ? `<div class="propose"><span>Always replace <b>«${esc(rule.from)}»</b> → <b>«${esc(rule.to)}»</b></span>
       <button class="btn small" data-rule="add">Add</button><button class="x" data-rule="skip" title="Not now">×</button></div>` : "";
@@ -149,7 +153,7 @@ class Feed {
     const ln = entry.line, rule = ln.proposal;
     if (!el.dataset.rule) return this.edit(entry, el, e);
     delete ln.proposal;
-    this.sync(this.lines, this.liveText);
+    this.sync(this.lines, this.liveText, this.draftText);
     if (el.dataset.rule === "add") attempt(async () => {
       await api("add_rule", { rule });
       toast(`Added to Corrections: «${rule.from}» → «${rule.to}»`);
@@ -176,14 +180,14 @@ class Feed {
       entry.editing = false; entry.key = "";
       const text = el.textContent.replace(/\s+/g, " ").trim();
       if (!cancel && text && (text !== ln.text || (enter && ln.translation === null))) this.save(ln, session, text);
-      else this.sync(this.lines, this.liveText);
+      else this.sync(this.lines, this.liveText, this.draftText);
     };
   }
 
   async save(ln, session, text) {
     const before = { text: ln.text, translation: ln.translation };
-    Object.assign(ln, { text, translation: ln.translation === null ? null : "" });  // translated again
-    this.sync(this.lines, this.liveText);
+    Object.assign(ln, { text, translation: ln.translation === null ? null : "", draft: null });  // translated again
+    this.sync(this.lines, this.liveText, this.draftText);
     try {
       const r = await api("edit_sentence", { session, sid: ln.id, text });
       Object.assign(ln, { text: r.text, translation: r.translation });
@@ -193,7 +197,7 @@ class Feed {
       Object.assign(ln, before);
       toast(err.message, true);
     }
-    this.sync(this.lines, this.liveText);
+    this.sync(this.lines, this.liveText, this.draftText);
   }
 }
 
@@ -268,7 +272,7 @@ const RENDER = {
     const el = $("#feed");
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     meetingFeed.setEmpty(meetingEmpty());
-    meetingFeed.sync(S.lines, Object.values(S.partials).filter(Boolean).join(" "));
+    meetingFeed.sync(S.lines, Object.values(S.partials).filter(Boolean).join(" "), S.draft);
     if (atBottom) el.scrollTop = el.scrollHeight;  // stay pinned to the newest line
     $("#jump").hidden = atBottom;
   },
@@ -376,6 +380,8 @@ const RENDER = {
       </div>
       <h2>Translation</h2><div class="group">
         ${row("Meetings", "Show the translation under each line.", select("target_language", [["", "Off"], ...byName(S.languages.target)], "Meeting translation"))}
+        ${row("While people speak", `Show a draft translation under the live text, before the line is finished. On by itself with Gemma on a graphics card.${s.llm_provider !== "local" && s.llm_provider !== "none" ? " With your provider it takes more requests: one every 3 seconds of speech at most." : ""}`,
+          `<button class="toggle ${s.draft_translation ? "on" : ""}" data-toggle="draft_translation" role="switch" aria-label="Translate while people speak" aria-checked="${s.draft_translation}"></button>`)}
         ${row("Files", "Choose a separate translation language for recordings.", select("file_target", fileTargets(), "File translation"))}
         ${row("Write &amp; dictate", "Set the language, style and instructions for drafts and voice input.", '<button class="btn small" data-goto="dictation">Open editor</button>')}
       </div>
@@ -570,12 +576,13 @@ const ON = {
     if (e.started) { S.folder = ""; S.error = ""; } else S.folder = e.folder;
     S.lastMeeting = e.started ? null : e.id;  // its notes card
     S.lastRecap = e.started ? "" : e.recap;
-    S.partials = {};
+    S.partials = {}; S.draft = "";
     mark("status", "feed", "meetingNotes");
   },
   sessions() { listSessions(); },
   partial(e) { S.partials[e.stretch] = e.text; mark("feed"); },
   final(e) { delete S.partials[e.stretch]; mark("feed"); },
+  draft(e) { S.draft = e.text; mark("feed"); },
   sentence(e) {
     delete e.type;
     if (S.lines.some((l) => l.id === e.id)) return;  // already in the state snapshot
@@ -650,7 +657,7 @@ async function load() {
   mark("replies");
   Object.assign(S, {
     settings: st.settings, status: st.status, devices: st.devices, models: st.models, languages: st.languages,
-    lines: st.lines, partials: st.partials, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, shortcuts: st.shortcuts, claude: st.claude,
+    lines: st.lines, partials: st.partials, draft: st.draft, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, shortcuts: st.shortcuts, claude: st.claude,
     suggestedTarget: st.suggested_target, gpu: st.gpu, legal: st.legal,
   });
   mark("nav", "status", "toolbar", "feed", "models", "dictation", "writing", "fileOptions", "files", "fileLines", "settings", "notice", "welcome");

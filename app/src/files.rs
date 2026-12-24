@@ -288,6 +288,7 @@ pub fn transcribe_file(job: Job, emit: Emit) -> Result<(), String> {
                     emit("translation", json!({"id": id, "text": text, "error": error}));
                 }
             }),
+            None, // nobody is speaking
             job.vocabulary.clone(),
             job.translator_ready.clone(),
             true,
