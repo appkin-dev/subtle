@@ -49,7 +49,7 @@ cpal = "0.18"
 rusqlite = { version = "0.37", features = ["bundled"] }
 fancy-regex = "0.21"
 regex = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
 chrono = "0.4"
 rand = "0.9"
