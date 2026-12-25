@@ -46,7 +46,7 @@ num_cpus = "1"
 # Sound: microphones, and on Windows what the speakers play (WASAPI loopback).
 cpal = "0.18"
 # Every session and dictation, searchable (SQLite with FTS5, compiled in).
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 fancy-regex = "0.21"
 regex = "1"
 sha2 = "0.10"
