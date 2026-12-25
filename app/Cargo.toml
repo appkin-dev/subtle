@@ -52,7 +52,7 @@ regex = "1"
 sha2 = "0.10"
 hex = "0.4"
 chrono = "0.4"
-rand = "0.9"
+rand = "0.10"
 # Reading the audio of files (no FFmpeg needed for the common formats).
 symphonia = { version = "0.5", features = ["all"] }
 # llama.cpp's server arrives as a .zip (Windows) or a .tar.gz.
