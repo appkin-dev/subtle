@@ -65,7 +65,7 @@ url = "2"
 
 [target.'cfg(windows)'.dependencies]
 # The dictation pill, drawn by Subtle itself (it never takes the focus).
-tiny-skia = "0.11"
+tiny-skia = "0.12"
 ab_glyph = "0.2"
 windows = { version = "0.101", features = [
     "Win32_Foundation",
