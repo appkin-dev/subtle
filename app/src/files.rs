@@ -255,10 +255,10 @@ pub fn transcribe_file(job: Job, emit: Emit) -> Result<(), String> {
     let pcm = level(pcm, &spans);
 
     // the speech model first, as in a meeting: the language model may take the rest of the graphics card's memory
-    job.models.get(Role::Final)?;
+    job.models.prepare(job.language.as_deref(), &job.preferred)?;
 
     let language = languages::spoken(job.language.as_deref(), &job.preferred);
-    let final_name = catalog_name(&job.models.final_id);
+    let final_name = job.models.name();
     let path_text = job.path.to_string_lossy().to_string();
     let recorder = Arc::new(Recorder::new(
         &job.folder,
@@ -321,10 +321,6 @@ pub fn transcribe_file(job: Job, emit: Emit) -> Result<(), String> {
     result
 }
 
-fn catalog_name(id: &str) -> String {
-    crate::catalog::by_id(id).map_or(id.to_string(), |s| s.id.clone())
-}
-
 #[allow(clippy::too_many_arguments)]
 fn transcribe_spans(
     pcm: &[f32],
@@ -336,9 +332,11 @@ fn transcribe_spans(
     recorder: &Arc<Recorder>,
     emit: &Emit,
 ) -> Result<(), String> {
+    let mut heard = false;
     let mut numbers = Numbers::default();
     let mut joiner = Joiner::new(JOIN_PAUSE); // a sentence cut at a pause, glued back to its rest
     let mut put = |text: String, lang: Option<String>, start: i64, end: i64| {
+        heard = true;
         let id = next_id();
         let speaker = diarize::speaker(turns, start, end).map(|s| numbers.of(s));
         let line = json!({"id": id, "session": recorder.id, "text": text, "lang": lang, "speaker": speaker,
@@ -352,13 +350,29 @@ fn transcribe_spans(
             t.submit(id, &text, lang.as_deref());
         }
     };
-    let model = job.models.get(Role::Final)?;
-    let mut session = asr::session(&model, Share::Alone)?;
+    let mut full = if job.models.light.is_none() {
+        let model = job.models.get(Role::Final)?;
+        Some((asr::session(&model, Share::Alone)?, model))
+    } else { None };
     for (n, batch) in spans.chunks(BATCH).enumerate() {
         let i = n * BATCH;
         emit("file", json!({"stage": format!("Transcribing {} of {}", i + 1, spans.len()), "progress": 0.15 + 0.8 * i as f64 / spans.len() as f64}));
         let stretches: Vec<(&[f32], i64)> = batch.iter().map(|(a, b)| (&pcm[*a as usize..(*b as usize).min(pcm.len())], *a)).collect();
-        let results = asr::transcribe_batch(&mut session, &model, &stretches, language, &job.vocabulary, &job.preferred);
+        let results = if let Some(engine) = &job.models.light {
+            stretches.iter().map(|(piece, start)| {
+                // Very short replies confuse language detection. Let it hear the neighbouring
+                // speech too, but transcribe only this span.
+                let a = *start as usize;
+                let b = a + piece.len();
+                let margin = (16 * SAMPLE_RATE).saturating_sub(piece.len()) / 2;
+                let context = &pcm[a.saturating_sub(margin)..(b + margin).min(pcm.len())];
+                let lang = engine.language(context, language, &job.preferred)?;
+                engine.transcribe(piece, 0..piece.len(), *start, Some(&lang), &job.preferred, &job.vocabulary)
+            }).collect()
+        } else {
+            let (session, model) = full.as_mut().expect("full model");
+            asr::transcribe_batch(session, model, &stretches, language, &job.vocabulary, &job.preferred)
+        };
         for ((_, a), found) in stretches.iter().zip(results) {
             let found = match found {
                 Ok(found) => found,
@@ -380,6 +394,9 @@ fn transcribe_spans(
     }
     for (text, lang, start, end) in joiner.flush() {
         put(text, lang, start, end);
+    }
+    if !heard && job.models.light.is_some() && !spans.is_empty() {
+        return Err("Light found speech but could not transcribe it. Check the spoken language or try High Quality.".into());
     }
     Ok(())
 }

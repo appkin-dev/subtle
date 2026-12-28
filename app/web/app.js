@@ -12,7 +12,7 @@ const S = {
   providers: [], llmTest: null, platform: "", error: "", folder: "",
   harnesses: [], found: null, looking: false,  // agent CLIs (subtle/harness.py); which are installed, once looked
   suggestedTarget: null, gpu: null, legal: false,  // the welcome's suggestions; Settings › About
-  welcome: { target: undefined, llm: "local", provider: "anthropic" },  // its answers until Start
+  welcome: { light: false, language: "", target: undefined, llm: "local", provider: "anthropic" },  // its answers until Start
 };
 
 async function api(name, args = {}) {
@@ -74,6 +74,24 @@ const speechLanguages = () => {
   const first = S.settings.preferred_languages;
   return [...first.map((c) => [c, S.languages.speech[c] || c]), ...byName(S.languages.speech).filter(([c]) => !first.includes(c))];
 };
+function speechModes(light, name) {
+  const option = (id, label, about, active) => `<label class="choice ${active ? "selected" : ""}">
+    <input type="radio" name="${name}" value="${id}" ${active ? "checked" : ""}>
+    <div><b>${label}</b><div class="about">${about}</div></div></label>`;
+  return `<div class="speech-modes" role="radiogroup" aria-label="Speech recognition">
+    ${option("full", "High Quality", "Multilingual recognition · about 1.6 GB. Best with a GPU.", !light)}
+    ${option("light", "Light", "TinyASR on CPU · 31–39 MB per language pack. May miss short phrases.", light)}</div>`;
+}
+
+function lightLanguage(id, value) {
+  const langs = speechLanguages();
+  const local = navigator.language.toLowerCase();
+  const selected = value || langs.find(([v]) => v.toLowerCase() === local)?.[0]
+    || langs.find(([v]) => v.split("-")[0] === local.split("-")[0])?.[0] || "en-US";
+  return `<label class="field"><span>Spoken language</span><select id="${id}">${langs.map(([v, l]) =>
+    `<option value="${esc(v)}" ${selected === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
+}
+
 const fileTargets = () => [["meeting", `Same as meetings (${langName(S.settings.target_language) || "off"})`],
   ["", "Off (transcribe only)"], ...byName(S.languages.target)];
 
@@ -249,7 +267,7 @@ const RENDER = {
     const features = [S.settings.live_summary && "Summary", S.settings.reply_enabled && "Replies"].filter(Boolean);
     const bits = st.behind ? [`<span class="err">Recognition is behind: live text returns once it catches up</span>`] : [];
     bits.push(`<button id="reply-settings" title="Meeting settings">${features.join(" + ") || "Summary and replies off"}</button>`);
-    if (final) bits.push(`<span>Final pass: ${esc(final.name)}</span>`);
+    if (final) bits.push(`<span>Final pass: ${S.settings.light_mode ? "TinyASR" : esc(final.name)}</span>`);
     if (st.llm && S.settings.target_language) bits.push(`<span>Translator: ${esc(st.llm)}</span>`);
     if (S.folder) bits.push(`<span>Saved to ${esc(S.folder)}</span>`);
     if (S.error) bits.push(`<span class="err">${esc(S.error)}</span>`);
@@ -279,6 +297,20 @@ const RENDER = {
 
   models() {
     const final = S.settings.final_model;
+    const light = S.settings.light_mode;
+    const needsLanguage = !S.settings.preferred_languages.length && (!S.settings.speech_language || !S.settings.dictation_language);
+    const mode = $("#speech-mode");
+    if (!mode.contains(document.activeElement) || mode.dataset.active !== String(light)) {
+      mode.dataset.active = String(light);
+      mode.innerHTML = speechModes(light, "speech-mode") + (light
+        ? `<div class="light-info"><span>Preferred languages · ${S.settings.preferred_languages.map((c) => esc(langName(c))).join(", ") || "none"}</span>
+          <button class="btn small" id="light-languages">Manage languages</button></div>`
+        : needsLanguage ? `<div id="light-setup" hidden>${lightLanguage("light-language")}
+          <button class="btn primary" id="enable-light">Use Light</button></div>` : "");
+    }
+    $("#model-help").textContent = light
+      ? "Packs download when you select a speech language. Calls and files also download speaker labels and voice detection on first use (110 MB)."
+      : "Nemotron shows live text. The final model listens again before translation and saving. Grades are Handy’s for Russian and English.";
     const grade = (g) => `<span class="grade ${!g ? "none" : g.startsWith("A") ? "a" : g.startsWith("B") ? "b" : ""}">${g || "—"}</span>`;
     const speed = (n) => `<span class="speed">${[1, 2, 3, 4].map((i) => `<i class="${i <= n ? "on" : ""}"></i>`).join("")}</span>`;
     const size = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.round(b / 1e6) + " MB");
@@ -297,10 +329,16 @@ const RENDER = {
         ${grade(m.ru)}${grade(m.en)}${speed(m.speed)}<span class="size">${size(m.size)}</span><span class="act">${act}</span></div>`;
     };
     const head = `<div class="model head"><span></span><span></span><span style="justify-self:center">RU</span><span style="justify-self:center">EN</span><span style="justify-self:center">Speed</span><span class="size">Size</span><span></span></div>`;
-    $("#model-list").innerHTML =
+    const speech = light ? `<div class="section">Light · speech packs</div>` + S.models.filter((m) => m.role === "light").map((m) => {
+      const progress = S.downloads[m.id] ?? m.progress;
+      const state = progress != null ? `<span class="mini-bar"><i style="width:${Math.round(progress * 100)}%"></i></span>`
+        : m.downloaded ? "Ready" : '<button class="btn small" data-retry-packs>Retry</button>';
+      return `<div class="row" data-model="${esc(m.id)}"><div class="what"><b>${esc(m.name)}</b></div><span class="size">${size(m.size)}</span><span class="dim">${state}</span></div>`;
+    }).join("") :
       `${head}<div class="section">Live preview</div>${S.models.filter((m) => m.role === "live").map(row).join("")}` +
-      `<div class="section">Final pass</div>${S.models.filter((m) => m.role === "final").map(row).join("")}` +
-      `<div class="section">Language model${S.settings.llm_provider && S.settings.llm_provider !== "local" ? " · not used: Settings › Language model runs it elsewhere" : ""}</div>` +
+      `<div class="section">Final pass</div>${S.models.filter((m) => m.role === "final").map(row).join("")}`;
+    $("#model-list").innerHTML = speech +
+      `<div class="section">Language model${S.settings.llm_provider === "none" ? " · optional" : S.settings.llm_provider !== "local" ? " · running elsewhere" : ""}</div>` +
       S.models.filter((m) => m.role === "llm").map(row).join("");
   },
 
@@ -376,7 +414,7 @@ const RENDER = {
     $("#settings-page").innerHTML = `
       <h1>Settings</h1>
       <h2>Languages</h2><div class="group">
-        <div class="row"><div class="what"><b>Preferred languages</b>${info("The languages you speak and hear. Auto-detect picks only among them, and they come first in the lists. None: any language.")}</div>${preferred}</div>
+        <div class="row"><div class="what"><b>Preferred languages</b>${info(s.light_mode ? "Light downloads packs for Auto-detect. Keep at least one language selected when using Auto-detect." : "The languages you speak and hear. Auto-detect picks only among them, and they come first in the lists. None: any language.")}</div>${preferred}</div>
       </div>
       <h2>Translation</h2><div class="group">
         ${row("Meetings", "Show the translation under each line.", select("target_language", [["", "Off"], ...byName(S.languages.target)], "Meeting translation"))}
@@ -399,7 +437,7 @@ const RENDER = {
       <h2>Final pass</h2><div class="group">
         ${row("Vocabulary", "Names and terms the final model should prefer: products, services, people.", terms)}
         ${row("Corrections", "Phrases fixed in every final line and dictation, in any case. Click a line of a transcript to correct it and Subtle offers one.", corrections)}
-        ${row("Final model", `${esc(S.models.find((m) => m.id === s.final_model)?.name || "")} — change it under Models.`, `<button class="btn small" data-goto="models">Models</button>`)}
+        ${row("Final model", `${s.light_mode ? "TinyASR · Light" : esc(S.models.find((m) => m.id === s.final_model)?.name || "")} — change it under Models.`, `<button class="btn small" data-goto="models">Models</button>`)}
       </div>
       <h2>Hotkeys</h2><div class="group">
         ${S.shortcuts ? row("Dictation", "Your desktop (Wayland) lets no app hear keys meant for another: add a keyboard shortcut with this command in the system’s settings. Press it to start and again to finish.", `<code>${esc(`"${S.shortcuts}" --dictate`)}</code>`)
@@ -693,7 +731,13 @@ async function lookForHarnesses(again = false) {
 
 /* ---------------- user actions ---------------- */
 
-const set = attempt(async (key, value) => api("settings", { changes: { [key]: value } }));
+const set = attempt(async (key, value) => {
+  try { return await api("settings", { changes: { [key]: value } }); }
+  catch (error) {
+    mark("toolbar", "dictation", "fileOptions", "settings");
+    throw error;
+  }
+});
 const nullable = (v) => (v === "" ? null : v);
 
 $("#nav").addEventListener("click", (e) => {
@@ -760,7 +804,36 @@ $("#history-list").addEventListener("click", attempt(async (e) => {
   }
 }));
 
+const changeMode = attempt(async (light, locale) => {
+  const changes = { light_mode: light };
+  if (locale) changes.preferred_languages = [locale];
+  try {
+    await api("settings", { changes });
+  } finally {
+    delete $("#speech-mode").dataset.active;
+    mark("models");
+  }
+});
+$("#speech-mode").addEventListener("change", (e) => {
+  if (e.target.name !== "speech-mode") return;
+  const light = e.target.value === "light", setup = $("#light-setup");
+  if (setup) {
+    setup.hidden = !light;
+    for (const input of document.querySelectorAll('[name="speech-mode"]')) input.closest("label").classList.toggle("selected", input.checked);
+    if (light) return;
+  }
+  if (light !== S.settings.light_mode) changeMode(light);
+});
+$("#speech-mode").addEventListener("click", (e) => {
+  if (e.target.closest("#enable-light")) changeMode(true, $("#light-language").value);
+  if (e.target.closest("#light-languages")) {
+    $('#nav [data-view="settings"]').click();
+    requestAnimationFrame(() => { $("#add-spoken")?.scrollIntoView({block: "center"}); $("#add-spoken")?.focus(); });
+  }
+});
+
 $("#model-list").addEventListener("click", attempt(async (e) => {
+  if (e.target.closest("[data-retry-packs]")) return api("retry_packs");
   const dl = e.target.closest("[data-download]"), del = e.target.closest("[data-delete]"), pick = e.target.closest("[data-pick]");
   if (dl) { S.downloads[dl.dataset.download] = 0; mark("models"); return api("download", { model_id: dl.dataset.download }); }
   if (del) return api("delete_model", { model_id: del.dataset.delete });
@@ -1136,8 +1209,7 @@ function welcomeChoice(id, title, about, extra = "") {
       <div><b>${title}</b>${about}${w.llm === id ? extra : ""}</div></label>`;
 }
 
-/* The first start asks two things before anything big is downloaded: the language meetings
-   are translated into (from the system's languages), and where the language model runs. */
+/* No model download until the user finishes setup. */
 RENDER.welcome = () => {
   if (S.settings.welcome_done !== false) return;
   const w = S.welcome, gpu = S.gpu;
@@ -1150,7 +1222,10 @@ RENDER.welcome = () => {
   const providers = `<select id="welcome-provider">${S.providers.map((p) => `<option value="${esc(p.id)}" ${p.id === w.provider ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>`;
   $("#welcome-page").innerHTML = `<div class="welcome">
     <h1>Welcome to Subtle</h1>
-    <p class="lead">Two questions, then it is ready. You can change both in Settings.</p>
+    <p class="lead">Choose how Subtle recognises speech and translates it. You can change these choices later.</p>
+    <h2>Speech recognition</h2>
+    ${speechModes(w.light, "welcome-mode")}
+    ${w.light ? `${lightLanguage("welcome-language", w.language)}<p class="dim">Add more languages in Settings. Speaker labels for calls and files add 110 MB on first use.</p>` : ""}
     <h2>Calls</h2>
     <label class="field"><span>Translate meetings into</span>
       <select id="welcome-target">${[["", "Off (transcribe only)"], ...byName(S.languages.target)].map(([v, l]) =>
@@ -1191,7 +1266,12 @@ RENDER.welcomeProgress = () => {
 $("#welcome-page").addEventListener("change", (e) => {
   const w = S.welcome;
   if (e.target.id === "welcome-target") w.target = e.target.value;
-  if (e.target.name === "welcome-llm") w.llm = e.target.value;
+  if (e.target.name === "welcome-mode") {
+    w.light = e.target.value === "light";
+    if (!w.pickedLLM) w.llm = w.light ? "none" : "local";
+  }
+  if (e.target.id === "welcome-language") w.language = e.target.value;
+  if (e.target.name === "welcome-llm") { w.llm = e.target.value; w.pickedLLM = true; }
   if (e.target.id === "welcome-provider") w.provider = e.target.value;
   mark("welcome");
 });
@@ -1199,7 +1279,9 @@ $("#welcome-page").addEventListener("click", attempt(async (e) => {
   if (!e.target.closest("#welcome-start")) return;
   const w = S.welcome;
   await api("settings", { changes: {
-    target_language: w.target || null, llm_provider: w.llm === "api" ? w.provider : w.llm, welcome_done: true } });
+    ...(w.light ? { light_mode: true, preferred_languages: [$("#welcome-language").value] } : {}),
+    ...(w.light && w.llm === "none" ? { dictation_style: "exact", dictation_target: null, target_language: w.target || null } : { target_language: w.target || null }),
+    llm_provider: w.llm === "api" ? w.provider : w.llm, welcome_done: true } });
   S.view = w.llm === "api" ? "settings" : "meeting";  // the key goes in Settings › Language model
   mark("nav");
   if (w.llm === "api") requestAnimationFrame(() => requestAnimationFrame(() => {

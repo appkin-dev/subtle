@@ -77,9 +77,10 @@ never leaves your PC.
 2. **Run it.** The installer isn't code-signed yet, so SmartScreen may stop
    it: click **More info**, then **Run anyway**. It installs for your account
    only and doesn't ask for admin rights.
-3. **Start Subtle.** The first start downloads the models (about 7 GB if you
-   choose local translation) and asks two things: which language to translate
-   into, and where translation runs.
+3. **Choose speech recognition.** Light runs TinyASR on the CPU and downloads
+   only the language packs you select (31–39 MB each). Choose Later for the
+   language model to start with transcription alone. High Quality uses about
+   1.6 GB for speech. Local translation adds about 5.2 GB to either mode.
 4. **Hold `Ctrl + Shift + Space` and talk.**
 
 Subtle updates itself. A headset works best: with speakers, your microphone
@@ -109,6 +110,7 @@ Subtle is free software under the GNU GPL 3.0 or (at your option) any later
 version ([`LICENSE`](LICENSE)). © 2026 Yauheni Padniuk (Appkin).
 
 It is built on:
+- [TinyASR](https://github.com/dkaraush/tinyasr) for Light mode;
 - [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), the
   engine of [Handy](https://github.com/cjpais/Handy);
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) and Gemma 4.

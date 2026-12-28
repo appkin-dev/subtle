@@ -362,12 +362,14 @@ impl Dictation {
         let settings = &c.settings;
         let mut timings = Map::new();
         timings.insert("speech".into(), json!((pcm.len() as f64 / SAMPLE_RATE as f64 * 10.0).round() / 10.0));
+        let preferred = settings.strings("preferred_languages");
+        let spoken = languages::spoken(settings.str("dictation_language").as_deref(), &preferred);
         let models = c.models_for_use();
         if !models.loaded(Some(Role::Final)) {
             // unloaded: loading since the press, or still to load
             self.step(c, "Loading speech models");
             let start = Instant::now();
-            models.get(Role::Final)?;
+            models.prepare(spoken.as_deref(), &preferred)?;
             timings.insert("load".into(), json!(since(start)));
         }
         self.step(c, "Recognizing");
@@ -376,12 +378,14 @@ impl Dictation {
         let peak = if peak > 0.0 { peak } else { 1.0 };
         let gain = (0.5 / peak).min(20.0); // dictation is close-talk: peak-normalize
         let loud: Vec<f32> = pcm.iter().map(|s| (s * gain).clamp(-1.0, 1.0)).collect();
-        let preferred = settings.strings("preferred_languages");
-        let spoken = languages::spoken(settings.str("dictation_language").as_deref(), &preferred);
-        let model = models.get(Role::Final)?;
-        let mut session = asr::session(&model, asr::Share::Alone)?;
-        let parts = asr::transcribe(&mut session, &model, &loud, spoken.as_deref(), &settings.strings("vocabulary"), 0, &preferred)?;
-        drop(session);
+        let vocabulary = settings.strings("vocabulary");
+        let parts = if let Some(engine) = &models.light {
+            engine.transcribe(&loud, 0..loud.len(), 0, spoken.as_deref(), &preferred, &vocabulary)?
+        } else {
+            let model = models.get(Role::Final)?;
+            let mut session = asr::session(&model, asr::Share::Alone)?;
+            asr::transcribe(&mut session, &model, &loud, spoken.as_deref(), &vocabulary, 0, &preferred)?
+        };
         timings.insert("recognize".into(), json!(since(start)));
         let device = if models.backend_of(Role::Final).unwrap_or_default().to_lowercase().starts_with("cpu") { "cpu" } else { "gpu" };
         timings.insert("asr_device".into(), json!(device));

@@ -26,10 +26,16 @@ docker run --rm -v "$PWD":/src -v subtle-linux-cargo:/usr/local/cargo/registry -
     fi
     cd app
     cargo tauri build --config tauri.bundle.json -- --locked --features vulkan
-    # AVX-VNNI in it: the flags did not take
-    if objdump -d /target/release/subtle | grep -q vpdpbusd; then
-      echo "build-linux.sh: the speech engine is tuned to this processor" >&2
-      exit 1
-    fi
+    # Check ggml itself. TinyASR also compiles runtime-dispatched VNNI kernels
+    # into the executable, including on machines that will only run AVX2.
+    ggml=$(find /target/release/build/transcribe-cpp-sys* -path "*/out/lib/libggml-cpu.a" -print)
+    test -n "$ggml"
+    for lib in $ggml; do
+      objdump -d "$lib" > /tmp/ggml-disassembly
+      if grep -q vpdpbusd /tmp/ggml-disassembly; then
+        echo "build-linux.sh: the speech engine is tuned to this processor" >&2
+        exit 1
+      fi
+    done
     cp "$bundle"/appimage/*.AppImage "$bundle"/deb/*.deb /src/build/installers/'
 ls -la build/installers
