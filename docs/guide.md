@@ -29,9 +29,9 @@ You need:
 - Windows 10 or Windows 11, 64-bit (x64); or Linux, 64-bit x86, as new as
   Ubuntu 22.04, with PulseAudio or PipeWire; or macOS 14.6 or later;
 - ideally a graphics card with Vulkan (any Mac with Apple silicon will do): the language model takes about 3 GB of
-  its memory, speech recognition about 1.6 GB. Without one everything runs on
+  its memory, High Quality speech recognition about 1.6 GB. Without one everything runs on
   the processor, more slowly (see "Speed and hardware");
-- about 7 GB of disk for the models;
+- about 35 MB of disk for one Light pack and voice detection, or about 7 GB for High Quality with local translation;
 - a headset: with speakers the microphone hears the call a second time.
 
 1. **Windows may ask you to confirm.** The installer is not code-signed, so
@@ -39,21 +39,19 @@ You need:
    publisher. Click **More info**, then **Run anyway**.
 2. **It installs for your account only,** in `%LOCALAPPDATA%\Subtle`, without
    asking for administrator rights.
-3. **The first start** downloads the speech models (~1.6 GB), the final one
-   first: after it, dictation works (until then the pill shows the download's
-   percentage). An interrupted download goes on where it stopped, and each
-   file is checked against its SHA-256 before it is used. The first start asks
-   two things: the language to translate meetings into (Windows' language is
-   filled in: its display languages, then its keyboard layouts; "Off" for an
-   English-only Windows) and where the language model runs: Gemma 4 E4B on the
-   computer (5.2 GB and llama.cpp 40 MB, downloaded after the speech models;
-   recommended with 6 GB or more of graphics memory), your own API key, Claude
-   Code or Codex if it finds one, or "Later". Until a model is chosen nothing
-   more downloads: meetings and files are not translated, there are no notes,
-   and a dictation is pasted only if it needs no translation. Everything
-   together takes ~5 GB of graphics memory. The empty meeting page shows how
-   to try it without a call (any video with speech, and Start) and the
-   dictation key. Try it inside **Write & dictate**.
+3. **Choose how to recognise speech.** Downloads start after you press Start.
+   You can switch modes later under **Models**. Existing users keep their current model.
+   - **Light** runs TinyASR on the CPU. Select a spoken language. For dictation
+     alone, choosing **Later** for the language model pastes the original words.
+     One compressed language pack takes 31–39 MB, voice detection another 2 MB.
+     Calls and files add about 110 MB for finding speech and identifying speakers
+     on first use. To save space, leave translation set to Later or use your own provider.
+   - **High Quality** downloads about 1.6 GB of speech models, starting with
+     the final model for dictation. It works best with a GPU. Use it for short
+     commands, difficult audio and calls that switch languages often.
+   - For local translation and editing, Gemma 4 E4B and llama.cpp add about
+     5.2 GB. You can also use your own API key, Claude Code or Codex.
+     Interrupted downloads resume. Subtle checks each download against its SHA-256.
 4. **A meeting:** choose the spoken language (for a meeting in one language
    that is more accurate than Auto) and the translation language, then press
    **Start** or `Ctrl + Alt + M` from any app.
@@ -185,7 +183,23 @@ An external provider or CLI receives the text and any applicable instructions
 and vocabulary when you rewrite a draft or use the hotkey for model-assisted
 dictation outside the editor.
 
-## How it works
+## Light language packs
+
+**Settings → Preferred languages** controls which languages Auto-detect considers.
+With one preferred language Subtle uses it directly. With more than one it
+downloads TinyLID (4 MB) and chooses a language per utterance. Keep at least one
+preferred language while Auto-detect is selected. If you know the language,
+choose it directly in Meeting, Files or Write & dictate for more reliable results.
+Short phrases can be missed or assigned the wrong language.
+
+The speech choices for Meeting and Files are shared. Dictation has its own.
+Subtle downloads the packs needed by these choices, reuses cached files and
+leaves them on disk when you switch modes. English, Russian and Ukrainian share
+one pack. Polish, Czech and Slovak share another. Changing the translation
+target never downloads a speech pack. Light uses your vocabulary for the
+preview and final text.
+
+## How High Quality works
 
 ```
 audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s) or to a sentence's end

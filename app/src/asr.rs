@@ -1,7 +1,7 @@
-//! Speech to text in two passes, both through transcribe.cpp.
+//! Speech to text in two passes with transcribe.cpp or TinyASR.
 //!
 //! Audio is cut into stretches of speech at pauses (Silero VAD). While a stretch
-//! is being spoken, Nemotron 3.5 Streaming shows it live. When it ends, a more
+//! is being spoken, Nemotron 3.5 Streaming or TinyASR shows it live. When it ends, a more
 //! accurate offline model listens to the whole stretch again ("final pass"): with
 //! the user's vocabulary, the language, and word timestamps. Only final text is
 //! translated, diarized and saved.
@@ -24,6 +24,7 @@ use transcribe_cpp::{
 
 use crate::catalog;
 use crate::languages;
+use crate::light;
 use crate::segmenter::{self, Sentence};
 
 pub const SAMPLE_RATE: usize = 16000;
@@ -151,6 +152,7 @@ pub fn session(model: &Model, share: Share) -> Result<Session, String> {
 /// when a load starts or ends, outside any lock here.
 pub struct Models {
     pub final_id: String,
+    pub light: Option<Arc<light::Engine>>,
     device: String,
     on_change: Box<dyn Fn() + Send + Sync>,
     models: Mutex<HashMap<Role, Model>>,
@@ -168,6 +170,7 @@ impl Models {
     pub fn new(final_id: &str, device: &str, on_change: Box<dyn Fn() + Send + Sync>) -> Models {
         Models {
             final_id: final_id.to_string(),
+            light: (final_id == light::ID).then(Arc::default),
             device: device.to_string(),
             on_change,
             models: Mutex::default(),
@@ -176,6 +179,25 @@ impl Models {
             pending: Mutex::default(),
             error: Mutex::default(),
         }
+    }
+
+    pub fn name(&self) -> &str {
+        if self.light.is_some() { "TinyASR" } else { &catalog::known(&self.final_id).name }
+    }
+
+    pub fn prepare(&self, language: Option<&str>, preferred: &[String]) -> Result<(), String> {
+        if let Some(engine) = &self.light {
+            if let Some(lang) = languages::spoken(language, preferred) {
+                engine.model(&lang)?;
+            } else {
+                for file in light::required(language, preferred)? {
+                    catalog::ensure(file, &|_, _| {})?;
+                }
+            }
+        } else {
+            self.get(Role::Final)?;
+        }
+        Ok(())
     }
 
     fn spec(&self, role: Role) -> &'static catalog::Spec {
@@ -189,6 +211,9 @@ impl Models {
 
     /// The model for `role`, loaded (and downloaded) first if need be.
     pub fn get(&self, role: Role) -> Result<Model, String> {
+        if self.light.is_some() && matches!(role, Role::Final | Role::Live) {
+            return Err("Light uses TinyASR for speech".into());
+        }
         if let Some(model) = self.models.lock().unwrap().get(&role) {
             return Ok(model.clone());
         }
@@ -234,6 +259,9 @@ impl Models {
 
     /// This model (any, without a role) is in memory.
     pub fn loaded(&self, role: Option<Role>) -> bool {
+        if matches!(role, None | Some(Role::Final)) && self.light.as_ref().is_some_and(|e| e.loaded()) {
+            return true;
+        }
         let models = self.models.lock().unwrap();
         match role {
             Some(role) => models.contains_key(&role),
@@ -247,11 +275,13 @@ impl Models {
 
     /// Where the loaded models run ("Vulkan", "CPU"); None with none loaded.
     pub fn backend(&self) -> Option<String> {
+        if self.light.as_ref().is_some_and(|e| e.loaded()) { return Some("CPU".into()); }
         let backends = self.backends.lock().unwrap();
         [Role::Final, Role::Live, Role::Diar].iter().find_map(|r| backends.get(r)).map(|b| pretty_backend(b))
     }
 
     pub fn backend_of(&self, role: Role) -> Option<String> {
+        if role == Role::Final && self.light.is_some() { return Some("cpu".into()); }
         self.backends.lock().unwrap().get(&role).cloned()
     }
 
@@ -262,6 +292,9 @@ impl Models {
             let _one = self.load_lock.lock().unwrap_or_else(|e| e.into_inner());
             if unless() {
                 return false;
+            }
+            if roles.is_empty() || roles.contains(&Role::Final) {
+                if let Some(engine) = &self.light { engine.clear(); }
             }
             let mut models = self.models.lock().unwrap();
             let mut backends = self.backends.lock().unwrap();
@@ -388,7 +421,7 @@ impl Transcriber {
     }
 
     pub fn start(self: &Arc<Self>) {
-        self.final_pass.start();
+        self.final_pass.start(self.models.light.clone());
         let (done_tx, done_rx) = channel();
         *self.done.lock().unwrap() = Some(done_rx);
         let me = self.clone();
@@ -490,10 +523,10 @@ impl Transcriber {
     }
 
     fn recognize(&self, live: &mut Live) -> Result<(), String> {
-        let live_model = self.models.get(Role::Live)?;
+        let live_model = self.models.light.is_none().then(|| self.models.get(Role::Live)).transpose()?;
         let vad_model = self.models.get(Role::Vad)?;
         live.frame = vad_model.vad_info().map_err(err)?.frame_samples.max(1) as i64;
-        let mut session = session(&live_model, Share::Live)?;
+        let mut session = live_model.as_ref().map(|m| session(m, Share::Live)).transpose()?;
         let mut vad = vad_model.vad_session().map_err(err)?;
         let mut carry: Option<Opening> = None;
         'meeting: loop {
@@ -511,7 +544,7 @@ impl Transcriber {
             };
             live.stretches += 1;
             let id = live.stretches;
-            match self.stretch(&mut session, &mut vad, live, id, opening) {
+            match self.stretch(session.as_mut(), &mut vad, live, id, opening) {
                 Ok(Next::Pause) => {}
                 Ok(Next::Cut(rest)) => carry = Some(rest),
                 Ok(Next::End) => break 'meeting,
@@ -554,7 +587,7 @@ impl Transcriber {
     /// live text, which costs the most: the final pass writes it anyway.
     fn stretch(
         &self,
-        session: &mut Session,
+        session: Option<&mut Session>,
         vad: &mut VadSession,
         live: &mut Live,
         id: u64,
@@ -568,10 +601,15 @@ impl Transcriber {
             family: Some(StreamExtension::ParakeetStream(ParakeetStreamOptions { att_context_right: Some(ATT_RIGHT) })),
             ..Default::default()
         };
-        let mut stream = match self.behind() {
-            true => None,
-            false => Some(session.stream(&run, &options).map_err(|e| fail(err(e)))?),
+        let mut stream = match session {
+            Some(s) if !self.behind() => Some(s.stream(&run, &options).map_err(|e| fail(err(e)))?),
+            _ => None,
         };
+        // One pack per preview. Auto waits for enough speech to identify the language.
+        // The final pass detects again with the entire stretch, including short replies.
+        let preview_model = std::cell::OnceCell::new();
+        let mut preview = None;
+        let mut skip_preview = self.behind();
         let before = opening.before;
         let mut audio = opening.audio;
         let mut frames = opening.frames;
@@ -591,6 +629,21 @@ impl Transcriber {
                 stream = None; // for the rest of the stretch: with a gap in it, it would show nonsense
             }
             self.preview(&mut stream, id, &block).map_err(fail)?;
+            skip_preview |= self.behind();
+            if let Some(engine) = self.models.light.as_ref().filter(|_| !skip_preview) {
+                let mut input = block.as_slice();
+                if preview.is_none() && (run.language.is_some() || audio.len() >= 2 * SAMPLE_RATE) {
+                    let preferred = self.preferred.lock().unwrap().clone();
+                    let lang = engine.language(&audio, run.language.as_deref(), &preferred).map_err(fail)?;
+                    let model = engine.model(&lang).map_err(fail)?;
+                    let model = preview_model.get_or_init(|| model);
+                    preview = Some(light::Preview::new(model, &lang, &self.final_pass.vocabulary).map_err(fail)?);
+                    input = &audio;
+                }
+                if let Some(text) = preview.as_mut().and_then(|p| p.feed(input)) {
+                    (self.cb.on_partial)(id, &text);
+                }
+            }
             let quiet = frames.iter().rev().take_while(|(_, p)| *p < SPEECH_P).count() as i64;
             if (quiet * live.frame) as f64 >= END_PAUSE_S * SAMPLE_RATE as f64 {
                 self.close(stream, live, id, start, &before, &audio, &frames, None, Vec::new()).map_err(fail)?;
@@ -677,6 +730,7 @@ impl Transcriber {
         let chosen = self.spoken();
         let lang = match chosen.clone() {
             Some(lang) => Some(lang),
+            None if self.models.light.is_some() => None,
             None => self.language_of(live, tags.last().map(String::as_str)),
         };
         let length = length.unwrap_or(audio.len()).min(audio.len());
@@ -914,10 +968,10 @@ impl FinalPass {
         })
     }
 
-    fn start(self: &Arc<Self>) {
+    fn start(self: &Arc<Self>, light: Option<Arc<light::Engine>>) {
         let rx = self.queue.lock().unwrap().take().expect("started once");
         let me = self.clone();
-        let thread = std::thread::Builder::new().name("final-pass".into()).spawn(move || me.run(rx)).expect("final pass thread");
+        let thread = std::thread::Builder::new().name("final-pass".into()).spawn(move || me.run(rx, light)).expect("final pass thread");
         *self.thread.lock().unwrap() = Some(thread);
     }
 
@@ -994,7 +1048,7 @@ impl FinalPass {
         if self.busy.load(Ordering::SeqCst) { waiting } else { 0 }
     }
 
-    fn run(&self, rx: Receiver<Option<Job>>) {
+    fn run(&self, rx: Receiver<Option<Job>>, light: Option<Arc<light::Engine>>) {
         let load = self.model.lock().unwrap().take().expect("a model");
         let mut ready: Option<Option<(Model, Session)>> = None;
         let mut said: Option<Said> = None;
@@ -1006,28 +1060,33 @@ impl FinalPass {
             self.busy.store(true, Ordering::SeqCst); // before it leaves the count: see behind_by()
             self.waiting.fetch_sub(job.heard.own.len(), Ordering::SeqCst);
             if !job.heard.own.is_empty() {
-                // loaded for the first stretch: what shows the live text goes before it
-                let ready = ready.get_or_insert_with(|| match load().and_then(|model| Ok((session(&model, Share::Final)?, model))) {
-                    Ok((session, model)) => {
-                        let timed = model.capabilities().is_ok_and(|c| times_words(&c));
-                        self.looks.lock().unwrap().from = timed.then(Instant::now);
-                        Some((model, session))
-                    }
-                    Err(e) => {
-                        (self.on_error)(&format!("Final pass unavailable: {e}"));
-                        self.failing.store(true, Ordering::SeqCst);
-                        None
-                    }
-                });
-                if let Some((model, session)) = ready {
-                    let ended = std::mem::take(&mut job.heard.ended);
-                    let found = if job.chosen && !ended.is_empty() {
-                        Ok(ended)
-                    } else {
-                        // in the language the live text heard; a look was told none
-                        hear(session, model, &job.heard, job.lang.as_deref(), &self.vocabulary, job.start, &job.preferred, said.as_ref())
-                            .map(|found| if found.is_empty() { ended } else { found })
-                    };
+                let found = if let Some(engine) = &light {
+                    Some(engine.transcribe(&job.heard.pcm, job.heard.own.clone(), job.start, job.lang.as_deref(), &job.preferred, &self.vocabulary))
+                } else {
+                    // loaded for the first stretch: what shows the live text goes before it
+                    let ready = ready.get_or_insert_with(|| match load().and_then(|model| Ok((session(&model, Share::Final)?, model))) {
+                        Ok((session, model)) => {
+                            let timed = model.capabilities().is_ok_and(|c| times_words(&c));
+                            self.looks.lock().unwrap().from = timed.then(Instant::now);
+                            Some((model, session))
+                        }
+                        Err(e) => {
+                            (self.on_error)(&format!("Final pass unavailable: {e}"));
+                            self.failing.store(true, Ordering::SeqCst);
+                            None
+                        }
+                    });
+                    ready.as_mut().map(|(model, session)| {
+                        let ended = std::mem::take(&mut job.heard.ended);
+                        if job.chosen && !ended.is_empty() {
+                            Ok(ended)
+                        } else {
+                            hear(session, model, &job.heard, job.lang.as_deref(), &self.vocabulary, job.start, &job.preferred, said.as_ref())
+                                .map(|found| if found.is_empty() { ended } else { found })
+                        }
+                    })
+                };
+                if let Some(found) = found {
                     match found {
                         Ok(found) => {
                             said = found.last().map(Said::new).or(said);
@@ -1361,7 +1420,7 @@ mod tests {
         });
         submit(1);
         assert_eq!(pass.behind_by(), 0, "about to be taken");
-        pass.start();
+        pass.start(None);
         assert_eq!(done.recv().unwrap(), 1);
         submit(2); // while it is at the first
         assert_eq!(pass.behind_by(), 2 * BEHIND);

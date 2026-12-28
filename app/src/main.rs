@@ -1,11 +1,12 @@
 //! Subtle: live captions, translation, dictation and meeting notes, on your computer.
 //! One program: the window and the tray (shell.rs) around the core (controller.rs),
-//! with the speech engine (transcribe.cpp) linked in.
+//! with the speech engines (transcribe.cpp and TinyASR) linked in.
 //!
 //!     subtle                 the app (in the tray with --hidden)
 //!     subtle --browser       the same UI in your browser: prints its address (--port N)
 //!     subtle --file a.wav    run a recording through the same pipeline, print to the console
 //!                            (--lang de-DE, --to ru|off, --final MODEL, --vocab "A,B", --fast)
+//!                            Light: --final tinyasr --lang en-US
 //!     subtle --devices       the audio devices (* marks the defaults)
 //!     subtle --probe 5       5 s from the speakers and the microphone: how much sound came in
 //!     subtle mcp             Claude's read-only view of the meetings (an MCP server on stdio)
@@ -30,6 +31,7 @@ mod files;
 mod harness;
 mod hotkeys;
 mod languages;
+mod light;
 mod llm;
 #[macro_use]
 mod log;
@@ -255,9 +257,15 @@ fn run_file(args: &Args) -> i32 {
         }
     };
     let start = Instant::now();
-    let final_model = args.final_model.clone().unwrap_or_else(|| catalog::DEFAULT_FINAL.into());
+    let settings = settings::Settings::load();
+    let final_model = args.final_model.clone().unwrap_or_else(|| settings.speech_model());
+    let (language, preferred) = if final_model == light::ID {
+        (args.lang.clone().or_else(|| settings.str("speech_language")), settings.strings("preferred_languages"))
+    } else {
+        (args.lang.clone(), Vec::new())
+    };
     let models = Arc::new(asr::Models::new(&final_model, args.backend.as_deref().unwrap_or("auto"), Box::new(|| {})));
-    if let Err(e) = models.get(asr::Role::Final) {
+    if let Err(e) = models.prepare(language.as_deref(), &preferred) {
         eprintln!("{e}");
         return 1;
     }
@@ -311,7 +319,7 @@ fn run_file(args: &Args) -> i32 {
         Ok(Box::new(Shared(file)))
     });
     let vocabulary: Vec<String> = args.vocab.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
-    let session = pipeline::LiveSession::new(models, make, args.lang.clone(), target, on_event, None, vocabulary, Box::new(Vec::new), Arc::new(|| {}), Vec::new(), Box::new(llm::draft_pace))
+    let session = pipeline::LiveSession::new(models, make, language, target, on_event, None, vocabulary, Box::new(Vec::new), Arc::new(|| {}), preferred, Box::new(llm::draft_pace))
         .and_then(|session| session.start().map(|_| session));
     let session = match session {
         Ok(session) => session,

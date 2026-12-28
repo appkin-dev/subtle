@@ -218,6 +218,13 @@ option { background: var(--panel); }
 .hotkey.listening { border-color: var(--accent); color: var(--accent); }
 
 /* models */
+.speech-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 16px; }
+.light-info, #light-setup { display: flex; align-items: center; gap: 14px; margin: 14px 0; }
+.light-info { justify-content: space-between; }
+#light-setup[hidden] { display: none; }
+#light-setup { align-items: flex-end; }
+#speech-mode .field select { min-width: 220px; }
+
 .table { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
 .table .section { padding: 10px 16px 6px; font-size: 11px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; color: var(--faint); border-top: 1px solid var(--line); }
 .table .model.head { border-top: 0; }

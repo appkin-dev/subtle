@@ -3,6 +3,10 @@ DOWNLOADED BY SUBTLE, NOT PART OF THE INSTALLER
 Subtle downloads these from their publishers when they are first needed, each checked
 against its SHA-256. They come under their own licences:
 
+Light mode (github.com/dkaraush/tinyasr, revision 39021c5):
+  TinyASR language packs and TinyLID                                         GPL-3.0-or-later
+  Silero VAD (github.com/snakers4/silero-vad)                                MIT
+
 Speech models: GGUF builds for transcribe.cpp by handy-computer (huggingface.co/handy-computer),
 quantized from these originals:
   Parakeet Ultra (Moondream, post-trained from NVIDIA Parakeet TDT 0.6B v3)  CC BY 4.0

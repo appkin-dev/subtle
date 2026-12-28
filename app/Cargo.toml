@@ -1,7 +1,7 @@
 [package]
 name = "subtle"
 description = "Subtle: live captions, translation, dictation and meeting notes, on your computer"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 publish = false
 license = "GPL-3.0-or-later"
@@ -43,6 +43,7 @@ log = "0.4"
 # Speech recognition, voice activity and speakers (transcribe.cpp, ggml), linked in.
 transcribe-cpp = { version = "0.6.0", default-features = false }
 num_cpus = "1"
+tinyasr = { path = "vendor/tinyasr" }
 # Sound: microphones, and on Windows what the speakers play (WASAPI loopback).
 cpal = "0.18"
 # Every session and dictation, searchable (SQLite with FTS5, compiled in).
@@ -113,3 +114,6 @@ panic = "unwind"
 [profile.dev.package.transcribe-cpp-sys]
 opt-level = 3
 debug = false
+
+[profile.dev.package.tinyasr]
+opt-level = 3

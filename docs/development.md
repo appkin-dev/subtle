@@ -7,7 +7,7 @@ Running it from source, the tests, the installers, updates and releases, and the
 Subtle is one Rust program (`app/`): the window, the tray, one running copy, start
 with the computer and updates are [Tauri](https://tauri.app)'s; around them the core
 (`app/src/controller.rs`) serves the page (`app/web/`, compiled into the program) on
-127.0.0.1, and the window shows it. Speech recognition, voice activity and speakers are
+127.0.0.1, and the window shows it. Light mode uses the pinned [TinyASR Rust source](../app/vendor/README.md) with language packs listed in `app/src/light.rs`. High Quality speech recognition, voice activity and speakers use
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) with ggml, linked in
 (`transcribe-cpp`); the history is SQLite with full-text search (`rusqlite`, compiled
 in); files are read in the program (`symphonia`), and only what it cannot read (Opus,
@@ -84,6 +84,7 @@ same, on Metal.
 subtle --browser            the same interface in a browser (prints the address; --port N)
 subtle --devices            the audio devices (* marks the defaults)
 subtle --probe 5            5 s from the speakers and the microphone: how much sound came in
+subtle --file talk.wav --final tinyasr --lang en-US --to off    Light mode with a fixed speech language
 subtle --file talk.wav      run a recording as a meeting (--lang de-DE, --to ru|off, --final Qwen3-ASR-1.7B, --vocab "A,B", --fast)
 subtle mcp                  Claude's MCP server on stdin/stdout
 subtle --quit               the Subtle that runs saves a running meeting and quits
