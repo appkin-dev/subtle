@@ -263,6 +263,24 @@ pub fn integrated_graphics() -> bool {
     }
 }
 
+/// The process, about to exit, ends with `code` before C++ takes its globals down: ggml
+/// aborts ("quit unexpectedly") if a model is still on the Mac's graphics card then, and
+/// one is after a meeting, or while another is being downloaded.
+#[cfg(target_os = "macos")]
+pub fn end_with(code: i32) {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    static CODE: AtomicI32 = AtomicI32::new(0);
+    extern "C" {
+        fn atexit(end: extern "C" fn()) -> i32;
+        fn _exit(code: i32) -> !;
+    }
+    extern "C" fn end() {
+        unsafe { _exit(CODE.load(Ordering::SeqCst)) }
+    }
+    CODE.store(code, Ordering::SeqCst);
+    unsafe { atexit(end) }; // the last one told of is the first to run
+}
+
 /// The languages the user set the computer up with, most wanted first ("ru-RU", "pl-PL",
 /// "en-US"): on Windows its display languages, then those of its keyboard layouts.
 pub fn preferred_languages() -> Vec<String> {

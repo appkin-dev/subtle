@@ -165,8 +165,8 @@
   <section class="section" id="accuracy" aria-labelledby="accuracy-title">
     <div class="wrap">
       <div class="head">
-        <h2 id="accuracy-title">Every phrase is heard twice</h2>
-        <p class="lead">A fast model writes while someone speaks. When they pause, a more accurate one listens to the phrase again, and that is the line Subtle translates and saves. This is one phrase from a real meeting:</p>
+        <h2 id="accuracy-title">From live captions to the final transcript</h2>
+        <p class="lead">In High Quality mode, Nemotron writes as people speak. When they pause, a second model listens again. Here’s how Parakeet Ultra corrected one line from a real meeting.</p>
       </div>
       <dl class="passes">
         <div class="live"><dt>While they speak</dt><dd>one hundred K butal privacy eighty K</dd></div>
@@ -174,7 +174,7 @@
       </dl>
       <dl class="rows">
         <div><dt>Whole sentences</dt><dd>People stop mid-sentence. Subtle waits up to 1.5 seconds for the same speaker to go on, and translates the sentence in one piece. One real meeting came out as 100 lines instead of 163.</dd></div>
-        <div><dt>Who said what</dt><dd>Your lines are marked Me, because your microphone is a track of its own. The other voices are numbered, up to four at once. In tests, those labels agreed 95–100% with a labelling of the whole recording.</dd></div>
+        <div><dt>Who said what</dt><dd>Your microphone has its own track, so your lines are marked Me. Nemotron 3 Diarization tracks up to eight voices on the call. Each speaker keeps the same number throughout the meeting. With a graphics card, labels appear about a second after speech.</dd></div>
         <div><dt>Your names and terms</dt><dd>Add product names and people to the vocabulary, and the translation keeps them as written. Correct a line, and Subtle offers to always replace “cloud code” with “Claude Code”.</dd></div>
       </dl>
     </div>
@@ -215,7 +215,7 @@
           <h3>Your computer</h3>
           <ol>
             <li><b>Sound</b> The call and your microphone</li>
-            <li><b>Words</b> Parakeet Ultra, or another model you pick</li>
+            <li><b>Words</b> TinyASR in Light mode, Parakeet Ultra or another model in High Quality</li>
             <li><b>Meaning</b> Translation, polishing and notes by Gemma 4 E4B</li>
             <li><b>One folder</b> Audio, transcripts, notes and search</li>
           </ol>
@@ -259,7 +259,7 @@
           <h3>Windows</h3>
           <p class="needs">Windows 10 or 11, 64-bit (x64)</p>
           <a class="btn primary big" href="https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe">Download for Windows</a>
-          <p class="file"><code>Subtle-x64-setup.exe</code> 12 MB</p>
+          <p class="file"><code>Subtle-x64-setup.exe</code> 13 MB</p>
           <p>If Windows says it protected your PC, click More info, then Run anyway: the installer is not code-signed. <a href="/support/#smartscreen">Why it asks</a></p>
         </article>
         <article>
@@ -273,15 +273,15 @@
         <article>
           <svg class="glyph" aria-hidden="true"><use href="#g-linux"/></svg>
           <h3>Linux</h3>
-          <p class="needs">x86-64, as new as Ubuntu 22.04</p>
+          <p class="needs">x86-64, glibc 2.35 or later</p>
           <a class="btn primary big" href="https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.AppImage">Download for Linux</a>
-          <p class="file"><code>Subtle-amd64.AppImage</code> 98 MB, or <a href="https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.deb">a&nbsp;.deb</a>, 23 MB</p>
+          <p class="file"><code>Subtle-amd64.AppImage</code> 98&nbsp;MB · <a href="https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.deb">.deb&nbsp;24&nbsp;MB</a></p>
           <p>Make it executable and run it. Under Wayland you add the hotkeys yourself, and dictated text goes to the clipboard. <a href="/support/#linux">How to set it up</a></p>
         </article>
       </div>
       <dl class="three">
-        <div><dt>First start</dt><dd>Subtle downloads its speech models, 1.6 GB, and asks where the language model should run. On your computer, that is 5.2 GB more. After that it works offline.</dd></div>
-        <div><dt>Graphics</dt><dd>A card with Vulkan, or Apple silicon, is best, with about 5 GB of memory to spare. Without one, everything runs on the processor, more slowly.</dd></div>
+        <div><dt>First start</dt><dd>Choose Light (31–39 MB per speech pack) or High Quality (about 1.6 GB). Local translation adds about 5.2 GB. <a href="/support/#models">What downloads and when</a></dd></div>
+        <div><dt>Graphics</dt><dd>Light recognises speech on the processor. High Quality and local translation run faster on Apple silicon or a graphics card with Vulkan.</dd></div>
         <div><dt>Sound</dt><dd>A headset works best: with speakers, your microphone hears the call a second time. And if you record a meeting, tell the people in it.</dd></div>
       </dl>
       <p class="after">Free, under the GPL 3.0. <a href="https://github.com/appkin-dev/subtle">Source code on GitHub</a></p>

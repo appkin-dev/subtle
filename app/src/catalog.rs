@@ -58,7 +58,7 @@ fn spec(
 
 pub const LIVE: &str = "nemotron-3.5-asr-streaming-0.6b";
 pub const VAD: &str = "silero-vad-v6.2";
-pub const DIAR: &str = "diar_streaming_sortformer_4spk-v2.1";
+pub const DIAR: &str = "nemotron-3-diarization";
 pub const DEFAULT_FINAL: &str = "parakeet-ultra";
 pub const LLM: &str = "gemma-4-E4B-it";
 
@@ -103,10 +103,10 @@ pub static CATALOG: LazyLock<Vec<Spec>> = LazyLock::new(|| {
              "handy-computer/silero-vad-v6.2-gguf", "97bbd75179f535e4708bccdf61e9278b8b60dfc7",
              "silero-vad-v6.2-F32.gguf",
              "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6", 1241056, "", "", "", 0),
-        spec(DIAR, "Streaming Sortformer", "diar",
-             "handy-computer/diar_streaming_sortformer_4spk-v2.1-gguf", "ae4afbb5c3d33b71cf2dbf600022b655ee706dd0",
-             "diar_streaming_sortformer_4spk-v2.1-Q8_0.gguf",
-             "a5dacdc650790266c7a362e54e6bf51952015487edaa606c4e11632bc32442a9", 139310336, "", "", "", 0),
+        spec(DIAR, "Nemotron 3 Diarization", "diar",
+             "handy-computer/Nemotron-3-Diarization-gguf", "dfb4385f5adcd8a108821404b787dbf3835b4590",
+             "Nemotron-3-Diarization-Q8_0.gguf",
+             "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028", 108664384, "", "", "", 0),
         // Google's quantization-aware 4-bit build (Apache 2.0), run by llama.cpp (llm.rs).
         spec(LLM, "Gemma 4 E4B", "llm",
              "google/gemma-4-E4B-it-qat-q4_0-gguf", "4b4a2c1d584be7264f87aac328a1bc739ce81b6c",
@@ -296,6 +296,16 @@ async fn resume(
         return Err(Failure::Dropped(format!("the connection closed at {done} of {} bytes", spec.size)));
     }
     Ok(hex::encode(digest.finalize()))
+}
+
+/// Models earlier versions downloaded and nothing uses any more.
+const RETIRED: [&str; 1] = ["diar_streaming_sortformer_4spk-v2.1-Q8_0.gguf"];
+
+/// Delete them: call once what replaced them is here.
+pub fn delete_retired() {
+    for file in RETIRED {
+        let _ = std::fs::remove_file(crate::paths::data_dir().join("models").join(file));
+    }
 }
 
 pub fn delete(spec: &Spec) {

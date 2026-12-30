@@ -8,29 +8,30 @@ Everything the [README](../README.md) leaves out: the first start, where your da
 
 - Windows:
   [Subtle-x64-setup.exe](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe)
-  (about 12 MB), or the program alone, to run from anywhere without installing:
+  (about 13 MB), or the program alone, to run from anywhere without installing:
   [Subtle-x64.exe](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.exe)
-  (about 73 MB; it does not update itself);
+  (about 75 MB; it does not update itself);
 - Linux:
   [Subtle-amd64.AppImage](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.AppImage)
-  (about 98 MB);
+  (about 98 MB), or the
+  [Debian package](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.deb)
+  (about 24 MB, manual updates only);
 - Mac with Apple silicon:
   [Subtle-arm64.dmg](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-arm64.dmg)
   (about 12 MB).
 
-Linux and the Mac with Apple silicon have them since 0.5.0; an Intel Mac's comes
-with the first version released for it, until then it can be [built from source](development.md#installers). What differs there is
-under [On Linux](#on-linux) and [On a Mac](#on-a-mac): the rest of this guide
-speaks of Windows.
+For an Intel Mac, [build from source](development.md#mac). See
+[On Linux](#on-linux) and [On a Mac](#on-a-mac) for platform-specific steps.
+The rest of this guide assumes Windows.
 
 You need:
 
 - Windows 10 or Windows 11, 64-bit (x64); or Linux, 64-bit x86, as new as
   Ubuntu 22.04, with PulseAudio or PipeWire; or macOS 14.6 or later;
 - ideally a graphics card with Vulkan (any Mac with Apple silicon will do): the language model takes about 3 GB of
-  its memory, speech recognition about 1.6 GB. Without one everything runs on
+  its memory, High Quality speech recognition about 1.6 GB. Without one everything runs on
   the processor, more slowly (see "Speed and hardware");
-- about 7 GB of disk for the models;
+- about 35 MB of disk for one Light pack and voice detection, or about 7 GB for High Quality with local translation;
 - a headset: with speakers the microphone hears the call a second time.
 
 1. **Windows may ask you to confirm.** The installer is not code-signed, so
@@ -38,21 +39,19 @@ You need:
    publisher. Click **More info**, then **Run anyway**.
 2. **It installs for your account only,** in `%LOCALAPPDATA%\Subtle`, without
    asking for administrator rights.
-3. **The first start** downloads the speech models (~1.6 GB), the final one
-   first: after it, dictation works (until then the pill shows the download's
-   percentage). An interrupted download goes on where it stopped, and each
-   file is checked against its SHA-256 before it is used. The first start asks
-   two things: the language to translate meetings into (Windows' language is
-   filled in: its display languages, then its keyboard layouts; "Off" for an
-   English-only Windows) and where the language model runs: Gemma 4 E4B on the
-   computer (5.2 GB and llama.cpp 40 MB, downloaded after the speech models;
-   recommended with 6 GB or more of graphics memory), your own API key, Claude
-   Code or Codex if it finds one, or "Later". Until a model is chosen nothing
-   more downloads: meetings and files are not translated, there are no notes,
-   and a dictation is pasted only if it needs no translation. Everything
-   together takes ~5 GB of graphics memory. The empty meeting page shows how
-   to try it without a call (any video with speech, and Start) and the
-   dictation key. Try it inside **Write & dictate**.
+3. **Choose how to recognise speech.** Downloads start after you press Start.
+   You can switch modes later under **Models**. Existing users keep their current model.
+   - **Light** runs TinyASR on the CPU. Select a spoken language. For dictation
+     alone, choosing **Later** for the language model pastes the original words.
+     One compressed language pack takes 31–39 MB, voice detection another 2 MB.
+     Calls and files add about 110 MB for finding speech and identifying speakers
+     on first use. To save space, leave translation set to Later or use your own provider.
+   - **High Quality** downloads about 1.6 GB of speech models, starting with
+     the final model for dictation. It works best with a GPU. Use it for short
+     commands, difficult audio and calls that switch languages often.
+   - For local translation and editing, Gemma 4 E4B and llama.cpp add about
+     5.2 GB. You can also use your own API key, Claude Code or Codex.
+     Interrupted downloads resume. Subtle checks each download against its SHA-256.
 4. **A meeting:** choose the spoken language (for a meeting in one language
    that is more accurate than Auto) and the translation language, then press
    **Start** or `Ctrl + Alt + M` from any app.
@@ -184,16 +183,32 @@ An external provider or CLI receives the text and any applicable instructions
 and vocabulary when you rewrite a draft or use the hotkey for model-assisted
 dictation outside the editor.
 
-## How it works
+## Light language packs
+
+**Settings → Preferred languages** controls which languages Auto-detect considers.
+With one preferred language Subtle uses it directly. With more than one it
+downloads TinyLID (4 MB) and chooses a language per utterance. Keep at least one
+preferred language while Auto-detect is selected. If you know the language,
+choose it directly in Meeting, Files or Write & dictate for more reliable results.
+Short phrases can be missed or assigned the wrong language.
+
+The speech choices for Meeting and Files are shared. Dictation has its own.
+Subtle downloads the packs needed by these choices, reuses cached files and
+leaves them on disk when you switch modes. English, Russian and Ukrainian share
+one pack. Polish, Czech and Slovak share another. Changing the translation
+target never downloads a speech pack. Light uses your vocabulary for the
+preview and final text.
+
+## How High Quality works
 
 ```
-audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
+audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s) or to a sentence's end
            │
            ├─► Nemotron 3.5 Streaming ─► live preview while the person speaks
            │
            └─► the chunk ends ─► the final model listens to it again
                  (Parakeet Ultra by default; vocabulary; word timestamps)
-                      ─► sentences ─► "Me" (microphone) or a meeting speaker (Sortformer)
+                      ─► sentences ─► "Me" (microphone) or a meeting speaker (Nemotron 3 Diarization)
                                     ─► translation (Gemma 4) ─► window + subtle.db + audio.wav
 ```
 
@@ -203,6 +218,14 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
   actual price was 80k" where Nemotron wrote "one hundred K butal privacy
   eighty K". Qwen3-ASR 1.7B is more accurate still and follows the vocabulary
   ("Gemini or Claude"), but slower. Models are switched on the **Models** page.
+- **No waiting for a pause.** People go on for many sentences without one. While
+  somebody speaks, the final model looks at the chunk so far (twice a second on a
+  graphics card, at most a tenth of its time on a slow one), and as soon as a
+  sentence in it has ended the chunk is cut there. On two recorded meetings 90% of
+  the lines were out within 2.9 s of their end instead of 5.2 s. Around a cut the
+  model hears 4 s before it and 1 s after it as well, so the text is no worse for
+  it: compared with one pass over the whole recording, 23% of the words differ
+  instead of 26%.
 - **Loudness.** Meeting audio is often quiet, and the models' accuracy drops
   sharply on quiet speech. So the speech level is raised to −26 dBFS (at most
   +34 dB), separately for the meeting audio and the microphone. From a 7.1
@@ -211,13 +234,14 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
   sentence is yours ("Me") if it is clearly louder on the microphone than in
   the meeting audio (+10 dB). Echo from speakers and a muted microphone are
   not taken for you. Speakers are looked for in the meeting audio only.
-- **Speakers.** Streaming Sortformer labels the last 2 minutes every 5 s, less
-  often where that takes the computer long (at most a minute apart).
-  Numbers carry over between rounds by overlap, and the voices of people who
-  have been quiet for a while are matched by samples. In tests the labels
-  agree with those of the whole recording 95–100% of the time, and a speaker
-  who comes back gets their old number. At most 4 voices at once: in a
-  meeting of more people, someone who comes back may get a new number.
+- **Speakers.** Nemotron 3 Diarization follows the meeting as it goes and
+  remembers every voice it has heard, up to 8: a speaker has one number for the
+  whole meeting, and a label once given does not change. On a graphics card it
+  comes about a second after the voice; on the processor or a slow graphics card,
+  which cannot do that as people speak, about 30 s after. On three real meetings of 13 to 15 minutes
+  84–97% of the speech got the speaker that the same model gives it when it has
+  the whole recording (nobody checked either by ear). A line whose voice is not
+  known (yet) says "Speaker ?".
 - **Translation** is done by Gemma 4 E4B (Apache 2.0) right on the graphics
   card, ~0.3 s a sentence. On a recording of a real meeting it kept names and
   abbreviations ("MP", "KBO") where TranslateGemma wrote "members of
@@ -226,6 +250,13 @@ audio ─► Silero VAD ─► speech chunks from pause to pause (≤ 8 s)
   too (so "cleanup" is translated as clean-up of data, not of a room). Names
   of products and systems are not translated. Sentences already in the target
   language are not repeated.
+- **A draft while they speak.** A line is translated for good when it is
+  finished, and a long sentence takes 10 s and more to say. So what has been said
+  of it is translated meanwhile and shown dimmed under the live text, then in the
+  line until its translation comes. A draft never holds up a line, and is not
+  saved. On two pieces of recorded meetings the first translation could be read
+  2.3 s after a sentence began with Gemma and 3.3 s with Claude Code (`haiku`)
+  instead of 6.4 s (the median).
 - **Whole sentences.** People pause in the middle of a sentence, and every
   pause used to cut it into fragments that were translated one by one ("It's"
   and "working we have for both" separately). Now an unfinished sentence waits
@@ -258,6 +289,13 @@ Set **Translate to** on **Meeting** to Russian or another language. The original
 stays above its translation. **Files** follows this choice unless you pick a
 separate target there. Choose **Off** to keep just the transcript. A file can
 start translating even if the local model has been unloaded.
+
+**Settings → Translation → While people speak** shows a draft translation under
+the live text. It is on by itself with Gemma on a graphics card. With an API, a CLI
+or Gemma on the processor it is off until you turn it on: a draft is one more
+request, every 3 seconds of speech at most (every second with Gemma), and counts
+toward the usual charges or plan limits. With an API server on your own computer
+there are none: a line would have to wait for them.
 
 Open **Settings → Meeting summary and replies** to choose **Live summary**
 and **Suggest replies** separately.
@@ -347,13 +385,14 @@ tells whether you are.
   The JSON schema for notes goes in the text of the request: `wsl.exe` breaks
   quotes in arguments.
 - **Started ahead.** Starting takes Claude Code almost as long as answering a
-  sentence, so one process (~155 MB) waits for the next request: it is started
-  when you press the dictation key, when a meeting or a file starts that needs
-  the language model, and after each short request. It gets one request, answers
-  and ends, so requests never see each other. It ends without one after 5
-  minutes, when the models are unloaded, when you choose another language model
-  and with Subtle. If it turns out not to answer, the request goes to a new
-  process. Codex takes its request only as it starts: nothing is started ahead.
+  sentence, so processes (~155 MB each) wait for the next requests: one from when
+  you press the dictation key; two, and a third for drafts, from when a meeting or
+  a file starts that needs the language model. After each short request another
+  takes the place of the one it used. A process gets one request, answers and
+  ends, so requests never see each other. It ends without one after 5 minutes,
+  when the models are unloaded, when you choose another language model and with
+  Subtle. If it turns out not to answer, the request goes to a new process. Codex
+  takes its request only as it starts: nothing is started ahead.
 - **At once.** Up to two lines of a meeting or a file are translated at the same
   time (an API: four, one on your own computer: one, Gemma: two).
 - **Speed.** Through WSL a sentence takes 0.8–3 s with Claude Code (`haiku`),
@@ -415,6 +454,7 @@ neither downloaded nor loaded, and all of it works where Gemma does not
 | Meeting hotkey | `Ctrl + Alt + M` (start/stop in the background) |
 | Dictation | `Ctrl + Shift + Space`, hold (or "Toggle" mode); Esc cancels |
 | Translation of meetings / files / dictation | asked on the first start / same as meetings / English |
+| Draft translation while people speak | on with local Gemma on a graphics card, off otherwise |
 | Reply suggestions / reply language | off / English |
 | Live summary | on with local Gemma or enabled suggestions; off with Gemma on the processor |
 | Vocabulary | terms for the final model (Zloud, AJI, names) |

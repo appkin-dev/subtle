@@ -74,7 +74,7 @@
       <p>The installer is for Windows 10 and 11, 64-bit (x64). It installs for your account only, in <code>%LOCALAPPDATA%\Subtle</code>, without asking for administrator rights. <a href="https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.exe">Subtle-x64.exe</a> is the program alone, to run from anywhere without installing; it does not update itself.</p>
 
       <h2 id="mac">Mac: opening it and the permissions</h2>
-      <p>Subtle runs on a Mac with Apple silicon and macOS 14.6 or later. Open <a href="https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-arm64.dmg">Subtle-arm64.dmg</a> and drag Subtle onto Applications. It is signed and notarized by Apple; if macOS still does not let it open, allow it in System Settings › Privacy &amp; Security. For an Intel Mac there is no download yet: it can be <a href="https://github.com/appkin-dev/subtle/blob/main/docs/development.md#mac">built from source</a>.</p>
+      <p>Subtle runs on a Mac with Apple silicon and macOS 14.6 or later. Open <a href="https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-arm64.dmg">Subtle-arm64.dmg</a> and drag Subtle onto Applications. Appkin signs the app and Apple notarizes it. If macOS still does not let it open, allow it in System Settings › Privacy &amp; Security. For an Intel Mac there is no download yet: it can be <a href="https://github.com/appkin-dev/subtle/blob/main/docs/development.md#mac">built from source</a>.</p>
       <p>macOS asks for three permissions, each when Subtle first needs it:</p>
       <ul>
         <li><strong>Microphone:</strong> your voice, in meetings and dictation.</li>
@@ -83,7 +83,7 @@
       </ul>
 
       <h2 id="linux">Linux: the AppImage, the .deb and Wayland</h2>
-      <p>Subtle runs on 64-bit x86 Linux as new as Ubuntu 22.04, with PulseAudio or PipeWire. Make <a href="https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.AppImage">Subtle-amd64.AppImage</a> executable and run it. It updates itself, so keep it where you may write:</p>
+      <p>Subtle runs on 64-bit x86 Linux with glibc 2.35 or later (such as Ubuntu 22.04) and PulseAudio or PipeWire. Make <a href="https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.AppImage">Subtle-amd64.AppImage</a> executable and run it. It updates itself, so keep it where you may write:</p>
       <pre><code>chmod +x Subtle-amd64.AppImage
 ./Subtle-amd64.AppImage</code></pre>
       <p><a href="https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-amd64.deb">Subtle-amd64.deb</a> is for Ubuntu 22.04, Debian 12 and later. It does not update itself.</p>
@@ -96,10 +96,16 @@
       <p>On GNOME the tray icon takes the AppIndicator extension, which Ubuntu has. Without it, open Subtle again to get its window back.</p>
 
       <h2 id="models">The first start and the models</h2>
-      <p>The download is small because the models are not in it. The first start downloads about 1.6 GB of speech models, the one dictation needs first; until it is there, the dictation pill shows how far it is. It also asks where the language model runs. If you choose Gemma 4 E4B on your computer, it follows: 5.2 GB, and llama.cpp, 40 MB, which runs it, about 7 GB in all. With your own API key, Claude Code or Codex, or Later, nothing more is downloaded. The sidebar shows which file is downloading and how far it is. Each file is checked against its SHA-256 before it is used.</p>
+      <p>Subtle downloads the models after you finish setup. You can switch speech modes later on the Models page.</p>
+      <ul>
+        <li><strong>Light</strong> runs TinyASR on the processor. It downloads packs for your spoken languages (31–39 MB each) and a voice detector (2 MB). Several languages can share one pack. Auto-detect with more than one preferred language adds TinyLID (4 MB). If short phrases come out wrong, select the spoken language directly.</li>
+        <li><strong>Meetings and files in Light</strong> add about 110 MB for speech detection and speaker labels on first use. Dictation alone skips this download.</li>
+        <li><strong>High Quality</strong> downloads about 1.6 GB of speech models, starting with the one for dictation. It works best with a graphics card.</li>
+      </ul>
+      <p>For translation, editing and notes on your computer, Gemma 4 E4B and llama.cpp add about 5.2 GB in either mode. Choose <strong>Later</strong> for transcription alone, or use your own API key, Claude Code or Codex. The sidebar shows download progress. Subtle checks each file against its SHA-256 before use.</p>
       <ul>
         <li><strong>Interrupted?</strong> A dropped connection is tried again a few times, and the download goes on from where it stopped. If it still fails, it goes on from there the next time Subtle starts: right-click the tray icon, choose Quit, and open Subtle again.</li>
-        <li><strong>Behind a proxy?</strong> Downloads follow the system's proxy settings. A firewall has to let Subtle reach <code>huggingface.co</code>, <code>github.com</code> and their download servers.</li>
+        <li><strong>Behind a proxy?</strong> Downloads follow the system's proxy settings. A firewall has to let Subtle reach <code>huggingface.co</code>, <code>github.com</code>, <code>raw.githubusercontent.com</code> and their download servers.</li>
         <li><strong>Other final models</strong>, such as Qwen3-ASR 1.7B or Whisper Large v3 Turbo, download from the Models page when you ask for them. Click one to use it; during a meeting, the switch waits until the meeting ends.</li>
       </ul>
       <p>The <a href="/privacy/#connections">privacy policy</a> lists every address the downloads come from.</p>
@@ -118,7 +124,7 @@
       <p>A headset works best. With speakers, your microphone hears the call a second time and it is transcribed twice; Subtle does not take that echo for your voice.</p>
 
       <h2 id="gpu">Graphics card and speed</h2>
-      <p>Subtle runs its models on the graphics card, through Vulkan on Windows and Linux and through Metal on a Mac with Apple silicon, and on the processor when there is no card. The sidebar says where they run:</p>
+      <p>Light runs TinyASR on the processor. High Quality and the local language model can use Vulkan on Windows and Linux or Metal on Apple silicon. Without a compatible graphics card they use the processor. The sidebar shows which is in use.</p>
       <ul>
         <li><strong>Models · Vulkan</strong>, <strong>Models · Metal</strong> or <strong>Models · CPU</strong> for speech recognition;</li>
         <li><strong>Translator ready</strong>, or <strong>Translator on CPU, slower</strong>, for the language model. It moves to the processor when the card has no room left for it, and Settings › Language model says so. With an API key, Claude Code or Codex it names that instead: <strong>Translator · Anthropic</strong>, <strong>Translator · Claude Code</strong>.</li>
@@ -163,7 +169,7 @@
       <ul>
         <li><code>subtle.db</code>: every meeting and file, with speakers, translations and the search index, and your dictations' text;</li>
         <li><code>sessions</code>: a folder per meeting or file with <code>audio.wav</code>, <code>transcript.md</code> and <code>notes.md</code>;</li>
-        <li><code>dictations</code>: the audio of each dictation;</li>
+        <li><code>dictations</code>: audio for the last 1,000 dictations if Keep dictations is on;</li>
         <li><code>models</code> and <code>llama.cpp</code>: the models;</li>
         <li><code>settings.json</code>: the settings you changed;</li>
         <li><code>subtle.log</code>: errors and crashes. If the window did not open or Subtle closed by itself, the reason is here.</li>

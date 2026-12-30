@@ -7,12 +7,12 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const S = {
   view: "meeting",
   settings: {}, status: {}, devices: {}, models: [], languages: { speech: {}, target: {} },
-  lines: [], partials: {}, sessions: [], moreSessions: false, dictation: [], downloads: {},
+  lines: [], partials: {}, draft: "", sessions: [], moreSessions: false, dictation: [], downloads: {},
   file: { lines: [], name: "", stage: "", progress: 0, running: false },
   providers: [], llmTest: null, platform: "", error: "", folder: "",
   harnesses: [], found: null, looking: false,  // agent CLIs (subtle/harness.py); which are installed, once looked
   suggestedTarget: null, gpu: null, legal: false,  // the welcome's suggestions; Settings › About
-  welcome: { target: undefined, llm: "local", provider: "anthropic" },  // its answers until Start
+  welcome: { light: false, language: "", target: undefined, llm: "local", provider: "anthropic" },  // its answers until Start
 };
 
 async function api(name, args = {}) {
@@ -62,7 +62,7 @@ const when = (iso) => {  // a local ISO time: the time today, the day and time b
 };
 const clock = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0"); };
-const spk = (n) => (n === "me" ? "sme" : n ? `s${((n - 1) % 4) + 1}` : "s0");
+const spk = (n) => (n === "me" ? "sme" : n ? `s${((n - 1) % 8) + 1}` : "s0");
 
 function options(select, items, value) {
   select.innerHTML = items.map(([v, label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
@@ -74,6 +74,24 @@ const speechLanguages = () => {
   const first = S.settings.preferred_languages;
   return [...first.map((c) => [c, S.languages.speech[c] || c]), ...byName(S.languages.speech).filter(([c]) => !first.includes(c))];
 };
+function speechModes(light, name) {
+  const option = (id, label, about, active) => `<label class="choice ${active ? "selected" : ""}">
+    <input type="radio" name="${name}" value="${id}" ${active ? "checked" : ""}>
+    <div><b>${label}</b><div class="about">${about}</div></div></label>`;
+  return `<div class="speech-modes" role="radiogroup" aria-label="Speech recognition">
+    ${option("full", "High Quality", "Multilingual recognition · about 1.6 GB. Best with a GPU.", !light)}
+    ${option("light", "Light", "TinyASR on CPU · 31–39 MB per language pack. May miss short phrases.", light)}</div>`;
+}
+
+function lightLanguage(id, value) {
+  const langs = speechLanguages();
+  const local = navigator.language.toLowerCase();
+  const selected = value || langs.find(([v]) => v.toLowerCase() === local)?.[0]
+    || langs.find(([v]) => v.split("-")[0] === local.split("-")[0])?.[0] || "en-US";
+  return `<label class="field"><span>Spoken language</span><select id="${id}">${langs.map(([v, l]) =>
+    `<option value="${esc(v)}" ${selected === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
+}
+
 const fileTargets = () => [["meeting", `Same as meetings (${langName(S.settings.target_language) || "off"})`],
   ["", "Off (transcribe only)"], ...byName(S.languages.target)];
 
@@ -85,9 +103,10 @@ class Feed {
   constructor(el, emptyHTML = "") {  // emptyHTML: what an empty feed shows, inside .empty-state
     this.el = el; this.emptyHTML = emptyHTML; this.entries = new Map();
     this.live = Object.assign(document.createElement("div"), { className: "live", hidden: true });
+    this.live.innerHTML = `<span></span><div class="tr draft" hidden></div>`;  // what is being said, its translation so far
     this.empty = null;
     this.session = null;  // where the lines are stored, for corrections; meeting and file lines carry their own
-    this.lines = []; this.liveText = "";
+    this.lines = []; this.liveText = this.draftText = "";
     el.replaceChildren(this.live);
     el.onclick = (e) => this.click(e);  // not addEventListener: a Feed made anew on this element takes over
   }
@@ -98,21 +117,25 @@ class Feed {
     if (this.empty) this.empty.innerHTML = html;
   }
 
-  sync(lines, live = "") {
-    this.lines = lines; this.liveText = live;
+  sync(lines, live = "", draft = "") {
+    this.lines = lines; this.liveText = live; this.draftText = draft;
     const ids = new Set(lines.map((l) => l.id));
     for (const [id, entry] of this.entries) if (!ids.has(id)) { entry.el.remove(); this.entries.delete(id); }
     let at = this.el.firstChild, group;  // `group`: the speaker of the block being built
     lines.forEach((ln, i) => {
-      // An unassigned line stays in the current block: a header appears only when the speaker changes.
+      // A line with no speaker (yet) stays in the current block, marked as such: a header appears
+      // only when the speaker changes.
       const head = i === 0 || (ln.speaker != null && ln.speaker !== group);
       if (ln.speaker != null || i === 0) group = ln.speaker ?? group;
       let entry = this.entries.get(ln.id);
       if (!entry) this.entries.set(ln.id, (entry = { el: document.createElement("div"), key: "" }));
       if (entry.el === at) at = at.nextSibling; else this.el.insertBefore(entry.el, at);
-      this.draw(entry, ln, head, ln.speaker ?? group);
+      this.draw(entry, ln, head, ln.speaker, ln.speaker == null && group != null);
     });
-    if (this.live.textContent !== live) this.live.textContent = live;
+    const [said, translated] = this.live.children;
+    if (said.textContent !== live) said.textContent = live;
+    if (translated.textContent !== draft) translated.textContent = draft;
+    translated.hidden = !draft;
     this.live.hidden = !live;
     const empty = !lines.length && !live && this.emptyHTML;
     if (empty && !this.empty) {
@@ -121,20 +144,20 @@ class Feed {
     } else if (!empty && this.empty) { this.empty.remove(); this.empty = null; }
   }
 
-  draw(entry, ln, head, speaker) {
+  draw(entry, ln, head, speaker, unsure) {
     entry.line = ln;
     if (entry.editing) return;  // redrawing would drop the correction being typed; it catches up after
-    const key = JSON.stringify([ln.text, ln.lang, ln.translation, ln.at, head, speaker, ln.proposal]);
+    const key = JSON.stringify([ln.text, ln.lang, ln.translation, ln.draft, ln.at, head, speaker, unsure, ln.proposal]);
     if (entry.key === key) return;
     entry.key = key;
     const cls = spk(speaker);
     entry.el.className = "entry";
-    const who = head ? `<div class="who ${cls}"><i></i>${speaker === "me" ? "Me" : speaker ? "Speaker " + speaker : "Speaker"}<span class="t">${clock(ln.at || 0)}</span></div>` : "";
+    const who = head ? `<div class="who ${cls}"><i></i>${speaker === "me" ? "Me" : speaker ? "Speaker " + speaker : "Speaker ?"}<span class="t">${clock(ln.at || 0)}</span></div>` : "";
     const lang = ln.lang ? `<span class="lang">${esc(short(ln.lang))}</span>` : "";
-    const text = `<span class="txt">${esc(ln.text)}</span>`;
+    const text = `<span class="txt">${esc(ln.text)}</span>${unsure ? `<span class="unsure">Speaker ?</span>` : ""}`;
     const body = ln.translation === null ? `<div class="solo">${text}</div>`
       : `<div class="orig">${lang}${text}</div>` + (ln.translation
-        ? `<div class="tr">${esc(ln.translation)}</div>` : `<div class="tr pending">translating</div>`);
+        ? `<div class="tr">${esc(ln.translation)}</div>` : ln.draft ? `<div class="tr draft">${esc(ln.draft)}</div>` : `<div class="tr pending">translating</div>`);
     const rule = ln.proposal;  // the correction rule the last edit suggests (api_edit_sentence)
     const propose = rule ? `<div class="propose"><span>Always replace <b>«${esc(rule.from)}»</b> → <b>«${esc(rule.to)}»</b></span>
       <button class="btn small" data-rule="add">Add</button><button class="x" data-rule="skip" title="Not now">×</button></div>` : "";
@@ -148,7 +171,7 @@ class Feed {
     const ln = entry.line, rule = ln.proposal;
     if (!el.dataset.rule) return this.edit(entry, el, e);
     delete ln.proposal;
-    this.sync(this.lines, this.liveText);
+    this.sync(this.lines, this.liveText, this.draftText);
     if (el.dataset.rule === "add") attempt(async () => {
       await api("add_rule", { rule });
       toast(`Added to Corrections: «${rule.from}» → «${rule.to}»`);
@@ -175,14 +198,14 @@ class Feed {
       entry.editing = false; entry.key = "";
       const text = el.textContent.replace(/\s+/g, " ").trim();
       if (!cancel && text && (text !== ln.text || (enter && ln.translation === null))) this.save(ln, session, text);
-      else this.sync(this.lines, this.liveText);
+      else this.sync(this.lines, this.liveText, this.draftText);
     };
   }
 
   async save(ln, session, text) {
     const before = { text: ln.text, translation: ln.translation };
-    Object.assign(ln, { text, translation: ln.translation === null ? null : "" });  // translated again
-    this.sync(this.lines, this.liveText);
+    Object.assign(ln, { text, translation: ln.translation === null ? null : "", draft: null });  // translated again
+    this.sync(this.lines, this.liveText, this.draftText);
     try {
       const r = await api("edit_sentence", { session, sid: ln.id, text });
       Object.assign(ln, { text: r.text, translation: r.translation });
@@ -192,7 +215,7 @@ class Feed {
       Object.assign(ln, before);
       toast(err.message, true);
     }
-    this.sync(this.lines, this.liveText);
+    this.sync(this.lines, this.liveText, this.draftText);
   }
 }
 
@@ -244,7 +267,7 @@ const RENDER = {
     const features = [S.settings.live_summary && "Summary", S.settings.reply_enabled && "Replies"].filter(Boolean);
     const bits = st.behind ? [`<span class="err">Recognition is behind: live text returns once it catches up</span>`] : [];
     bits.push(`<button id="reply-settings" title="Meeting settings">${features.join(" + ") || "Summary and replies off"}</button>`);
-    if (final) bits.push(`<span>Final pass: ${esc(final.name)}</span>`);
+    if (final) bits.push(`<span>Final pass: ${S.settings.light_mode ? "TinyASR" : esc(final.name)}</span>`);
     if (st.llm && S.settings.target_language) bits.push(`<span>Translator: ${esc(st.llm)}</span>`);
     if (S.folder) bits.push(`<span>Saved to ${esc(S.folder)}</span>`);
     if (S.error) bits.push(`<span class="err">${esc(S.error)}</span>`);
@@ -267,13 +290,27 @@ const RENDER = {
     const el = $("#feed");
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     meetingFeed.setEmpty(meetingEmpty());
-    meetingFeed.sync(S.lines, Object.values(S.partials).filter(Boolean).join(" "));
+    meetingFeed.sync(S.lines, Object.values(S.partials).filter(Boolean).join(" "), S.draft);
     if (atBottom) el.scrollTop = el.scrollHeight;  // stay pinned to the newest line
     $("#jump").hidden = atBottom;
   },
 
   models() {
     const final = S.settings.final_model;
+    const light = S.settings.light_mode;
+    const needsLanguage = !S.settings.preferred_languages.length && (!S.settings.speech_language || !S.settings.dictation_language);
+    const mode = $("#speech-mode");
+    if (!mode.contains(document.activeElement) || mode.dataset.active !== String(light)) {
+      mode.dataset.active = String(light);
+      mode.innerHTML = speechModes(light, "speech-mode") + (light
+        ? `<div class="light-info"><span>Preferred languages · ${S.settings.preferred_languages.map((c) => esc(langName(c))).join(", ") || "none"}</span>
+          <button class="btn small" id="light-languages">Manage languages</button></div>`
+        : needsLanguage ? `<div id="light-setup" hidden>${lightLanguage("light-language")}
+          <button class="btn primary" id="enable-light">Use Light</button></div>` : "");
+    }
+    $("#model-help").textContent = light
+      ? "Packs download when you select a speech language. Calls and files also download speaker labels and voice detection on first use (110 MB)."
+      : "Nemotron shows live text. The final model listens again before translation and saving. Grades are Handy’s for Russian and English.";
     const grade = (g) => `<span class="grade ${!g ? "none" : g.startsWith("A") ? "a" : g.startsWith("B") ? "b" : ""}">${g || "—"}</span>`;
     const speed = (n) => `<span class="speed">${[1, 2, 3, 4].map((i) => `<i class="${i <= n ? "on" : ""}"></i>`).join("")}</span>`;
     const size = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.round(b / 1e6) + " MB");
@@ -292,10 +329,16 @@ const RENDER = {
         ${grade(m.ru)}${grade(m.en)}${speed(m.speed)}<span class="size">${size(m.size)}</span><span class="act">${act}</span></div>`;
     };
     const head = `<div class="model head"><span></span><span></span><span style="justify-self:center">RU</span><span style="justify-self:center">EN</span><span style="justify-self:center">Speed</span><span class="size">Size</span><span></span></div>`;
-    $("#model-list").innerHTML =
+    const speech = light ? `<div class="section">Light · speech packs</div>` + S.models.filter((m) => m.role === "light").map((m) => {
+      const progress = S.downloads[m.id] ?? m.progress;
+      const state = progress != null ? `<span class="mini-bar"><i style="width:${Math.round(progress * 100)}%"></i></span>`
+        : m.downloaded ? "Ready" : '<button class="btn small" data-retry-packs>Retry</button>';
+      return `<div class="row" data-model="${esc(m.id)}"><div class="what"><b>${esc(m.name)}</b></div><span class="size">${size(m.size)}</span><span class="dim">${state}</span></div>`;
+    }).join("") :
       `${head}<div class="section">Live preview</div>${S.models.filter((m) => m.role === "live").map(row).join("")}` +
-      `<div class="section">Final pass</div>${S.models.filter((m) => m.role === "final").map(row).join("")}` +
-      `<div class="section">Language model${S.settings.llm_provider && S.settings.llm_provider !== "local" ? " · not used: Settings › Language model runs it elsewhere" : ""}</div>` +
+      `<div class="section">Final pass</div>${S.models.filter((m) => m.role === "final").map(row).join("")}`;
+    $("#model-list").innerHTML = speech +
+      `<div class="section">Language model${S.settings.llm_provider === "none" ? " · optional" : S.settings.llm_provider !== "local" ? " · running elsewhere" : ""}</div>` +
       S.models.filter((m) => m.role === "llm").map(row).join("");
   },
 
@@ -371,10 +414,12 @@ const RENDER = {
     $("#settings-page").innerHTML = `
       <h1>Settings</h1>
       <h2>Languages</h2><div class="group">
-        <div class="row"><div class="what"><b>Preferred languages</b>${info("The languages you speak and hear. Auto-detect picks only among them, and they come first in the lists. None: any language.")}</div>${preferred}</div>
+        <div class="row"><div class="what"><b>Preferred languages</b>${info(s.light_mode ? "Light downloads packs for Auto-detect. Keep at least one language selected when using Auto-detect." : "The languages you speak and hear. Auto-detect picks only among them, and they come first in the lists. None: any language.")}</div>${preferred}</div>
       </div>
       <h2>Translation</h2><div class="group">
         ${row("Meetings", "Show the translation under each line.", select("target_language", [["", "Off"], ...byName(S.languages.target)], "Meeting translation"))}
+        ${row("While people speak", `Show a draft translation under the live text, before the line is finished. On by itself with Gemma on a graphics card.${s.llm_provider !== "local" && s.llm_provider !== "none" ? " With your provider it takes more requests: one every 3 seconds of speech at most." : ""}`,
+          `<button class="toggle ${s.draft_translation ? "on" : ""}" data-toggle="draft_translation" role="switch" aria-label="Translate while people speak" aria-checked="${s.draft_translation}"></button>`)}
         ${row("Files", "Choose a separate translation language for recordings.", select("file_target", fileTargets(), "File translation"))}
         ${row("Write &amp; dictate", "Set the language, style and instructions for drafts and voice input.", '<button class="btn small" data-goto="dictation">Open editor</button>')}
       </div>
@@ -392,7 +437,7 @@ const RENDER = {
       <h2>Final pass</h2><div class="group">
         ${row("Vocabulary", "Names and terms the final model should prefer: products, services, people.", terms)}
         ${row("Corrections", "Phrases fixed in every final line and dictation, in any case. Click a line of a transcript to correct it and Subtle offers one.", corrections)}
-        ${row("Final model", `${esc(S.models.find((m) => m.id === s.final_model)?.name || "")} — change it under Models.`, `<button class="btn small" data-goto="models">Models</button>`)}
+        ${row("Final model", `${s.light_mode ? "TinyASR · Light" : esc(S.models.find((m) => m.id === s.final_model)?.name || "")} — change it under Models.`, `<button class="btn small" data-goto="models">Models</button>`)}
       </div>
       <h2>Hotkeys</h2><div class="group">
         ${S.shortcuts ? row("Dictation", "Your desktop (Wayland) lets no app hear keys meant for another: add a keyboard shortcut with this command in the system’s settings. Press it to start and again to finish.", `<code>${esc(`"${S.shortcuts}" --dictate`)}</code>`)
@@ -569,12 +614,13 @@ const ON = {
     if (e.started) { S.folder = ""; S.error = ""; } else S.folder = e.folder;
     S.lastMeeting = e.started ? null : e.id;  // its notes card
     S.lastRecap = e.started ? "" : e.recap;
-    S.partials = {};
+    S.partials = {}; S.draft = "";
     mark("status", "feed", "meetingNotes");
   },
   sessions() { listSessions(); },
   partial(e) { S.partials[e.stretch] = e.text; mark("feed"); },
   final(e) { delete S.partials[e.stretch]; mark("feed"); },
+  draft(e) { S.draft = e.text; mark("feed"); },
   sentence(e) {
     delete e.type;
     if (S.lines.some((l) => l.id === e.id)) return;  // already in the state snapshot
@@ -649,7 +695,7 @@ async function load() {
   mark("replies");
   Object.assign(S, {
     settings: st.settings, status: st.status, devices: st.devices, models: st.models, languages: st.languages,
-    lines: st.lines, partials: st.partials, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, shortcuts: st.shortcuts, claude: st.claude,
+    lines: st.lines, partials: st.partials, draft: st.draft, dictation: st.dictations, update: st.update, providers: st.llm_providers, harnesses: st.harnesses, platform: st.platform, shortcuts: st.shortcuts, claude: st.claude,
     suggestedTarget: st.suggested_target, gpu: st.gpu, legal: st.legal,
   });
   mark("nav", "status", "toolbar", "feed", "models", "dictation", "writing", "fileOptions", "files", "fileLines", "settings", "notice", "welcome");
@@ -685,7 +731,13 @@ async function lookForHarnesses(again = false) {
 
 /* ---------------- user actions ---------------- */
 
-const set = attempt(async (key, value) => api("settings", { changes: { [key]: value } }));
+const set = attempt(async (key, value) => {
+  try { return await api("settings", { changes: { [key]: value } }); }
+  catch (error) {
+    mark("toolbar", "dictation", "fileOptions", "settings");
+    throw error;
+  }
+});
 const nullable = (v) => (v === "" ? null : v);
 
 $("#nav").addEventListener("click", (e) => {
@@ -752,7 +804,36 @@ $("#history-list").addEventListener("click", attempt(async (e) => {
   }
 }));
 
+const changeMode = attempt(async (light, locale) => {
+  const changes = { light_mode: light };
+  if (locale) changes.preferred_languages = [locale];
+  try {
+    await api("settings", { changes });
+  } finally {
+    delete $("#speech-mode").dataset.active;
+    mark("models");
+  }
+});
+$("#speech-mode").addEventListener("change", (e) => {
+  if (e.target.name !== "speech-mode") return;
+  const light = e.target.value === "light", setup = $("#light-setup");
+  if (setup) {
+    setup.hidden = !light;
+    for (const input of document.querySelectorAll('[name="speech-mode"]')) input.closest("label").classList.toggle("selected", input.checked);
+    if (light) return;
+  }
+  if (light !== S.settings.light_mode) changeMode(light);
+});
+$("#speech-mode").addEventListener("click", (e) => {
+  if (e.target.closest("#enable-light")) changeMode(true, $("#light-language").value);
+  if (e.target.closest("#light-languages")) {
+    $('#nav [data-view="settings"]').click();
+    requestAnimationFrame(() => { $("#add-spoken")?.scrollIntoView({block: "center"}); $("#add-spoken")?.focus(); });
+  }
+});
+
 $("#model-list").addEventListener("click", attempt(async (e) => {
+  if (e.target.closest("[data-retry-packs]")) return api("retry_packs");
   const dl = e.target.closest("[data-download]"), del = e.target.closest("[data-delete]"), pick = e.target.closest("[data-pick]");
   if (dl) { S.downloads[dl.dataset.download] = 0; mark("models"); return api("download", { model_id: dl.dataset.download }); }
   if (del) return api("delete_model", { model_id: del.dataset.delete });
@@ -1128,8 +1209,7 @@ function welcomeChoice(id, title, about, extra = "") {
       <div><b>${title}</b>${about}${w.llm === id ? extra : ""}</div></label>`;
 }
 
-/* The first start asks two things before anything big is downloaded: the language meetings
-   are translated into (from the system's languages), and where the language model runs. */
+/* No model download until the user finishes setup. */
 RENDER.welcome = () => {
   if (S.settings.welcome_done !== false) return;
   const w = S.welcome, gpu = S.gpu;
@@ -1142,7 +1222,10 @@ RENDER.welcome = () => {
   const providers = `<select id="welcome-provider">${S.providers.map((p) => `<option value="${esc(p.id)}" ${p.id === w.provider ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>`;
   $("#welcome-page").innerHTML = `<div class="welcome">
     <h1>Welcome to Subtle</h1>
-    <p class="lead">Two questions, then it is ready. You can change both in Settings.</p>
+    <p class="lead">Choose how Subtle recognises speech and translates it. You can change these choices later.</p>
+    <h2>Speech recognition</h2>
+    ${speechModes(w.light, "welcome-mode")}
+    ${w.light ? `${lightLanguage("welcome-language", w.language)}<p class="dim">Add more languages in Settings. Speaker labels for calls and files add 110 MB on first use.</p>` : ""}
     <h2>Calls</h2>
     <label class="field"><span>Translate meetings into</span>
       <select id="welcome-target">${[["", "Off (transcribe only)"], ...byName(S.languages.target)].map(([v, l]) =>
@@ -1183,7 +1266,12 @@ RENDER.welcomeProgress = () => {
 $("#welcome-page").addEventListener("change", (e) => {
   const w = S.welcome;
   if (e.target.id === "welcome-target") w.target = e.target.value;
-  if (e.target.name === "welcome-llm") w.llm = e.target.value;
+  if (e.target.name === "welcome-mode") {
+    w.light = e.target.value === "light";
+    if (!w.pickedLLM) w.llm = w.light ? "none" : "local";
+  }
+  if (e.target.id === "welcome-language") w.language = e.target.value;
+  if (e.target.name === "welcome-llm") { w.llm = e.target.value; w.pickedLLM = true; }
   if (e.target.id === "welcome-provider") w.provider = e.target.value;
   mark("welcome");
 });
@@ -1191,7 +1279,9 @@ $("#welcome-page").addEventListener("click", attempt(async (e) => {
   if (!e.target.closest("#welcome-start")) return;
   const w = S.welcome;
   await api("settings", { changes: {
-    target_language: w.target || null, llm_provider: w.llm === "api" ? w.provider : w.llm, welcome_done: true } });
+    ...(w.light ? { light_mode: true, preferred_languages: [$("#welcome-language").value] } : {}),
+    ...(w.light && w.llm === "none" ? { dictation_style: "exact", dictation_target: null, target_language: w.target || null } : { target_language: w.target || null }),
+    llm_provider: w.llm === "api" ? w.provider : w.llm, welcome_done: true } });
   S.view = w.llm === "api" ? "settings" : "meeting";  // the key goes in Settings › Language model
   mark("nav");
   if (w.llm === "api") requestAnimationFrame(() => requestAnimationFrame(() => {

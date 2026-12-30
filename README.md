@@ -71,18 +71,19 @@ never leaves your PC.
 ## Get it
 
 1. **[Download](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64-setup.exe)**
-   the installer, about 12 MB (or [the program alone](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.exe), about 73 MB, to run without installing). You need Windows 10 or 11 (64-bit). A graphics
+   the installer, about 13 MB (or [the program alone](https://github.com/appkin-dev/subtle/releases/latest/download/Subtle-x64.exe), about 75 MB, to run without installing). You need Windows 10 or 11 (64-bit). A graphics
    card with Vulkan is recommended; without one, everything runs on the
    processor, more slowly.
 2. **Run it.** The installer isn't code-signed yet, so SmartScreen may stop
    it: click **More info**, then **Run anyway**. It installs for your account
    only and doesn't ask for admin rights.
-3. **Start Subtle.** The first start downloads the models (about 7 GB if you
-   choose local translation) and asks two things: which language to translate
-   into, and where translation runs.
+3. **Choose speech recognition.** Light runs TinyASR on the CPU and downloads
+   only the language packs you select (31–39 MB each). Choose Later for the
+   language model to start with transcription alone. High Quality uses about
+   1.6 GB for speech. Local translation adds about 5.2 GB to either mode.
 4. **Hold `Ctrl + Shift + Space` and talk.**
 
-Subtle updates itself. A headset works best: with speakers, your microphone
+The installed app updates itself. A headset works best: with speakers, your microphone
 hears the call a second time.
 
 ## Learn more
@@ -109,6 +110,7 @@ Subtle is free software under the GNU GPL 3.0 or (at your option) any later
 version ([`LICENSE`](LICENSE)). © 2026 Yauheni Padniuk (Appkin).
 
 It is built on:
+- [TinyASR](https://github.com/dkaraush/tinyasr) for Light mode;
 - [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), the
   engine of [Handy](https://github.com/cjpais/Handy);
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) and Gemma 4.

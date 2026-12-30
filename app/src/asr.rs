@@ -1,10 +1,14 @@
-//! Speech to text in two passes, both through transcribe.cpp.
+//! Speech to text in two passes with transcribe.cpp or TinyASR.
 //!
 //! Audio is cut into stretches of speech at pauses (Silero VAD). While a stretch
-//! is being spoken, Nemotron 3.5 Streaming shows it live. When it ends, a more
+//! is being spoken, Nemotron 3.5 Streaming or TinyASR shows it live. When it ends, a more
 //! accurate offline model listens to the whole stretch again ("final pass"): with
 //! the user's vocabulary, the language, and word timestamps. Only final text is
 //! translated, diarized and saved.
+//!
+//! People also go on for many sentences without a pause. So the final model looks at a
+//! stretch while it is being spoken too, only to find where a sentence in it has ended: the
+//! stretch is cut there, and the sentence need not wait for the pause.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -14,12 +18,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use transcribe_cpp::{
-    Backend, Feature, Model, ModelOptions, ParakeetStreamOptions, RunOptions, Session, SessionOptions, Stream, StreamExtension,
+    Backend, Capabilities, Feature, Model, ModelOptions, ParakeetStreamOptions, RunOptions, Session, SessionOptions, Stream, StreamExtension,
     StreamOptions, TimestampKind, Transcript, VadSession,
 };
 
 use crate::catalog;
 use crate::languages;
+use crate::light;
 use crate::segmenter::{self, Sentence};
 
 pub const SAMPLE_RATE: usize = 16000;
@@ -37,6 +42,23 @@ const END_PAUSE_S: f64 = 0.5;
 const MAX_STRETCH_S: f64 = 8.0;
 /// ...within its last 3 s.
 const CUT_WITHIN_S: f64 = 3.0;
+/// The final model looks for a sentence's end in a stretch that goes on, this often...
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// ...or less: its looks take a tenth of the time...
+const LOOK_REST: u32 = 10;
+/// ...but one slow look (a new length of audio on a cold graphics card) does not end them:
+/// this at most, twice as much after each slow one that follows.
+const LOOK_REST_MAX: Duration = Duration::from_secs(4);
+/// A sentence has ended there if this much more was said after it: a model closes with a
+/// full stop whatever it hears last.
+const SAID_AFTER_S: f64 = 0.5;
+/// What is cut off is at least this long.
+const MIN_CUT_S: f64 = 0.6;
+/// The final model hears this much from before a cut with what follows it...
+const BEFORE_S: f64 = 4.0;
+/// ...and this much from after it with what precedes: it writes words it hears the
+/// surroundings of far better, and none is cut in two.
+const AFTER_S: f64 = 1.0;
 /// A stretch starts this long before speech is heard.
 pub const PREROLL_S: f64 = 0.3;
 /// Speech RMS the models get (-26 dBFS)...
@@ -130,6 +152,7 @@ pub fn session(model: &Model, share: Share) -> Result<Session, String> {
 /// when a load starts or ends, outside any lock here.
 pub struct Models {
     pub final_id: String,
+    pub light: Option<Arc<light::Engine>>,
     device: String,
     on_change: Box<dyn Fn() + Send + Sync>,
     models: Mutex<HashMap<Role, Model>>,
@@ -147,6 +170,7 @@ impl Models {
     pub fn new(final_id: &str, device: &str, on_change: Box<dyn Fn() + Send + Sync>) -> Models {
         Models {
             final_id: final_id.to_string(),
+            light: (final_id == light::ID).then(Arc::default),
             device: device.to_string(),
             on_change,
             models: Mutex::default(),
@@ -155,6 +179,25 @@ impl Models {
             pending: Mutex::default(),
             error: Mutex::default(),
         }
+    }
+
+    pub fn name(&self) -> &str {
+        if self.light.is_some() { "TinyASR" } else { &catalog::known(&self.final_id).name }
+    }
+
+    pub fn prepare(&self, language: Option<&str>, preferred: &[String]) -> Result<(), String> {
+        if let Some(engine) = &self.light {
+            if let Some(lang) = languages::spoken(language, preferred) {
+                engine.model(&lang)?;
+            } else {
+                for file in light::required(language, preferred)? {
+                    catalog::ensure(file, &|_, _| {})?;
+                }
+            }
+        } else {
+            self.get(Role::Final)?;
+        }
+        Ok(())
     }
 
     fn spec(&self, role: Role) -> &'static catalog::Spec {
@@ -168,6 +211,9 @@ impl Models {
 
     /// The model for `role`, loaded (and downloaded) first if need be.
     pub fn get(&self, role: Role) -> Result<Model, String> {
+        if self.light.is_some() && matches!(role, Role::Final | Role::Live) {
+            return Err("Light uses TinyASR for speech".into());
+        }
         if let Some(model) = self.models.lock().unwrap().get(&role) {
             return Ok(model.clone());
         }
@@ -213,6 +259,9 @@ impl Models {
 
     /// This model (any, without a role) is in memory.
     pub fn loaded(&self, role: Option<Role>) -> bool {
+        if matches!(role, None | Some(Role::Final)) && self.light.as_ref().is_some_and(|e| e.loaded()) {
+            return true;
+        }
         let models = self.models.lock().unwrap();
         match role {
             Some(role) => models.contains_key(&role),
@@ -226,11 +275,13 @@ impl Models {
 
     /// Where the loaded models run ("Vulkan", "CPU"); None with none loaded.
     pub fn backend(&self) -> Option<String> {
+        if self.light.as_ref().is_some_and(|e| e.loaded()) { return Some("CPU".into()); }
         let backends = self.backends.lock().unwrap();
         [Role::Final, Role::Live, Role::Diar].iter().find_map(|r| backends.get(r)).map(|b| pretty_backend(b))
     }
 
     pub fn backend_of(&self, role: Role) -> Option<String> {
+        if role == Role::Final && self.light.is_some() { return Some("cpu".into()); }
         self.backends.lock().unwrap().get(&role).cloned()
     }
 
@@ -241,6 +292,9 @@ impl Models {
             let _one = self.load_lock.lock().unwrap_or_else(|e| e.into_inner());
             if unless() {
                 return false;
+            }
+            if roles.is_empty() || roles.contains(&Role::Final) {
+                if let Some(engine) = &self.light { engine.clear(); }
             }
             let mut models = self.models.lock().unwrap();
             let mut backends = self.backends.lock().unwrap();
@@ -303,6 +357,8 @@ pub struct Transcriber {
 /// What opens a stretch: where it starts, the audio it begins with, its VAD frames so far.
 struct Opening {
     start: i64,
+    /// what was said right before it, when a cut opens it
+    before: Vec<f32>,
     audio: Vec<f32>,
     frames: Vec<(i64, f32)>,
 }
@@ -365,7 +421,7 @@ impl Transcriber {
     }
 
     pub fn start(self: &Arc<Self>) {
-        self.final_pass.start();
+        self.final_pass.start(self.models.light.clone());
         let (done_tx, done_rx) = channel();
         *self.done.lock().unwrap() = Some(done_rx);
         let me = self.clone();
@@ -467,10 +523,10 @@ impl Transcriber {
     }
 
     fn recognize(&self, live: &mut Live) -> Result<(), String> {
-        let live_model = self.models.get(Role::Live)?;
+        let live_model = self.models.light.is_none().then(|| self.models.get(Role::Live)).transpose()?;
         let vad_model = self.models.get(Role::Vad)?;
         live.frame = vad_model.vad_info().map_err(err)?.frame_samples.max(1) as i64;
-        let mut session = session(&live_model, Share::Live)?;
+        let mut session = live_model.as_ref().map(|m| session(m, Share::Live)).transpose()?;
         let mut vad = vad_model.vad_session().map_err(err)?;
         let mut carry: Option<Opening> = None;
         'meeting: loop {
@@ -488,7 +544,7 @@ impl Transcriber {
             };
             live.stretches += 1;
             let id = live.stretches;
-            match self.stretch(&mut session, &mut vad, live, id, opening) {
+            match self.stretch(session.as_mut(), &mut vad, live, id, opening) {
                 Ok(Next::Pause) => {}
                 Ok(Next::Cut(rest)) => carry = Some(rest),
                 Ok(Next::End) => break 'meeting,
@@ -496,7 +552,7 @@ impl Transcriber {
                     // lose this stretch, not the meeting
                     (self.cb.on_error)(&format!("Recognizer: {e}"));
                     self.undone.lock().unwrap().retain(|i, _| *i < id);
-                    self.final_pass.submit(id, None, start, None, Vec::new());
+                    self.final_pass.submit(id, Heard::default(), start, None, false, Vec::new());
                 }
             }
         }
@@ -512,7 +568,7 @@ impl Transcriber {
         let opening = speech.then(|| {
             let mut audio = live.recent.clone();
             audio.extend_from_slice(&block);
-            Opening { start: pos - live.recent.len() as i64, audio, frames }
+            Opening { start: pos - live.recent.len() as i64, before: Vec::new(), audio, frames }
         });
         self.advance(live, &block);
         Ok(opening)
@@ -531,7 +587,7 @@ impl Transcriber {
     /// live text, which costs the most: the final pass writes it anyway.
     fn stretch(
         &self,
-        session: &mut Session,
+        session: Option<&mut Session>,
         vad: &mut VadSession,
         live: &mut Live,
         id: u64,
@@ -545,16 +601,22 @@ impl Transcriber {
             family: Some(StreamExtension::ParakeetStream(ParakeetStreamOptions { att_context_right: Some(ATT_RIGHT) })),
             ..Default::default()
         };
-        let mut stream = match self.behind() {
-            true => None,
-            false => Some(session.stream(&run, &options).map_err(|e| fail(err(e)))?),
+        let mut stream = match session {
+            Some(s) if !self.behind() => Some(s.stream(&run, &options).map_err(|e| fail(err(e)))?),
+            _ => None,
         };
+        // One pack per preview. Auto waits for enough speech to identify the language.
+        // The final pass detects again with the entire stretch, including short replies.
+        let preview_model = std::cell::OnceCell::new();
+        let mut preview = None;
+        let mut skip_preview = self.behind();
+        let before = opening.before;
         let mut audio = opening.audio;
         let mut frames = opening.frames;
         self.preview(&mut stream, id, &audio).map_err(fail)?;
         loop {
             let Some(block) = self.next_block(live) else {
-                self.close(stream, live, id, start, &audio, &frames, None).map_err(fail)?;
+                self.close(stream, live, id, start, &before, &audio, &frames, None, Vec::new()).map_err(fail)?;
                 return Ok(Next::End);
             };
             let (new, speech) = vad_frames(vad, &block).map_err(fail)?;
@@ -567,9 +629,24 @@ impl Transcriber {
                 stream = None; // for the rest of the stretch: with a gap in it, it would show nonsense
             }
             self.preview(&mut stream, id, &block).map_err(fail)?;
+            skip_preview |= self.behind();
+            if let Some(engine) = self.models.light.as_ref().filter(|_| !skip_preview) {
+                let mut input = block.as_slice();
+                if preview.is_none() && (run.language.is_some() || audio.len() >= 2 * SAMPLE_RATE) {
+                    let preferred = self.preferred.lock().unwrap().clone();
+                    let lang = engine.language(&audio, run.language.as_deref(), &preferred).map_err(fail)?;
+                    let model = engine.model(&lang).map_err(fail)?;
+                    let model = preview_model.get_or_init(|| model);
+                    preview = Some(light::Preview::new(model, &lang, &self.final_pass.vocabulary).map_err(fail)?);
+                    input = &audio;
+                }
+                if let Some(text) = preview.as_mut().and_then(|p| p.feed(input)) {
+                    (self.cb.on_partial)(id, &text);
+                }
+            }
             let quiet = frames.iter().rev().take_while(|(_, p)| *p < SPEECH_P).count() as i64;
             if (quiet * live.frame) as f64 >= END_PAUSE_S * SAMPLE_RATE as f64 {
-                self.close(stream, live, id, start, &audio, &frames, None).map_err(fail)?;
+                self.close(stream, live, id, start, &before, &audio, &frames, None, Vec::new()).map_err(fail)?;
                 return Ok(Next::Pause);
             }
             let pos = self.pos.load(Ordering::SeqCst);
@@ -584,13 +661,38 @@ impl Transcriber {
                     .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
                     .unwrap_or((0.0, pos / frame));
                 let at = (quietest.1 * frame + frame / 2 - start).max(BLOCK as i64).min(pos - start);
-                // Before this one can be done: what it leaves unfinished waits for the rest.
-                self.undone.lock().unwrap().insert(id + 1, start + at);
-                self.close(stream, live, id, start, &audio, &frames, Some(at as usize)).map_err(fail)?;
-                let rest_frames = frames.iter().filter(|(g, _)| g * frame >= start + at).copied().collect();
-                return Ok(Next::Cut(Opening { start: start + at, audio: audio[at as usize..].to_vec(), frames: rest_frames }));
+                return self.cut(stream, live, id, start, &before, &audio, &frames, at, Vec::new()).map_err(fail);
+            }
+            if let Some((at, ended)) = self.final_pass.sentence_end(id) {
+                return self.cut(stream, live, id, start, &before, &audio, &frames, at, ended).map_err(fail);
+            }
+            if !self.behind() {
+                self.final_pass.look(id, start, &before, &audio, self.spoken());
             }
         }
+    }
+
+    /// End the stretch `at` samples into it; the rest opens the next one.
+    #[allow(clippy::too_many_arguments)]
+    fn cut(
+        &self,
+        stream: Option<Stream<'_>>,
+        live: &mut Live,
+        id: u64,
+        start: i64,
+        before: &[f32],
+        audio: &[f32],
+        frames: &[(i64, f32)],
+        at: i64,
+        ended: Vec<Sentence>,
+    ) -> Result<Next, String> {
+        // Before this one can be done: what it leaves unfinished waits for the rest.
+        self.undone.lock().unwrap().insert(id + 1, start + at);
+        self.close(stream, live, id, start, before, audio, frames, Some(at as usize), ended)?;
+        let mut before = [before, &audio[..at as usize]].concat();
+        before.drain(..before.len().saturating_sub((BEFORE_S * SAMPLE_RATE as f64) as usize));
+        let rest = frames.iter().filter(|(f, _)| f * live.frame >= start + at).copied().collect();
+        Ok(Next::Cut(Opening { start: start + at, before, audio: audio[at as usize..].to_vec(), frames: rest }))
     }
 
     /// More audio for the live text, if there is one, and what it says now.
@@ -612,9 +714,11 @@ impl Transcriber {
         live: &mut Live,
         id: u64,
         start: i64,
+        before: &[f32],
         audio: &[f32],
         frames: &[(i64, f32)],
         length: Option<usize>,
+        ended: Vec<Sentence>,
     ) -> Result<(), String> {
         let tags = match stream {
             Some(mut stream) => {
@@ -623,17 +727,19 @@ impl Transcriber {
             }
             None => Vec::new(),
         };
-        let lang = match self.spoken() {
+        let chosen = self.spoken();
+        let lang = match chosen.clone() {
             Some(lang) => Some(lang),
+            None if self.models.light.is_some() => None,
             None => self.language_of(live, tags.last().map(String::as_str)),
         };
         let length = length.unwrap_or(audio.len()).min(audio.len());
         let end = start + length as i64;
         let speech = frames.iter().any(|(f, p)| *p >= SPEECH_P && f * live.frame < end);
         // A stretch with no speech left (the silent rest of a cut) only clears its live text.
-        let pcm = speech.then(|| audio[..length].to_vec());
+        let heard = if speech { Heard { ended, ..Heard::new(before, audio, length) } } else { Heard::default() };
         let preferred = self.preferred.lock().unwrap().clone();
-        self.final_pass.submit(id, pcm, start, lang, preferred);
+        self.final_pass.submit(id, heard, start, lang, chosen.is_some(), preferred);
         Ok(())
     }
 
@@ -743,9 +849,62 @@ fn pick_language(live: &mut Live, tag: Option<&str>, preferred: &[String]) -> Op
 
 type ModelFn = Box<dyn Fn() -> Result<Model, String> + Send + Sync>;
 
+/// A stretch as the final model hears it: with what was said around it.
+#[derive(Default)]
+struct Heard {
+    pcm: Vec<f32>,
+    /// the stretch itself in `pcm`; none: there is nothing to transcribe
+    own: std::ops::Range<usize>,
+    /// what a look has made of it already
+    ended: Vec<Sentence>,
+}
+
+/// Where what was said last ended, and its last word: what follows a cut goes on from there,
+/// with no word lost or said twice.
+struct Said {
+    to: i64,
+    word: String,
+}
+
+impl Said {
+    fn new(last: &Sentence) -> Said {
+        Said { to: last.end, word: bare(last.text.split_whitespace().last().unwrap_or_default()) }
+    }
+
+    /// Where the rest begins in `words`, times from `base`, for a stretch that begins at `own`.
+    fn rest(&self, words: &[(String, i64, i64)], base: i64, own: i64) -> i64 {
+        let to = (self.to - base).clamp(0, own + SAMPLE_RATE as i64);
+        let first = words.iter().find(|(_, a, b)| (a + b) / 2 >= to);
+        // the model times a word a little differently each time
+        let same = first.filter(|(word, a, _)| *a < to && bare(word) == self.word);
+        // "Yeah. Yeah, let's": heard twice, the second one is new
+        let twice = words.iter().rfind(|(_, a, b)| (a + b) / 2 < to).is_some_and(|(word, ..)| bare(word) == self.word);
+        match same.filter(|_| !twice) {
+            Some((_, a, b)) => (a + b) / 2 + 1,
+            None => to,
+        }
+    }
+}
+
+fn bare(word: &str) -> String {
+    word.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()
+}
+
+impl Heard {
+    /// `length` of `audio`, the rest of which came after it, and `before` before it.
+    fn new(before: &[f32], audio: &[f32], length: usize) -> Heard {
+        let after = (length + (AFTER_S * SAMPLE_RATE as f64) as usize).min(audio.len());
+        Heard { pcm: [before, &audio[..after]].concat(), own: before.len()..before.len() + length, ended: Vec::new() }
+    }
+}
+
 struct Job {
+    /// only to find where a sentence in it ends (FinalPass::look)
+    look: bool,
+    /// the user chose `lang`
+    chosen: bool,
     id: u64,
-    pcm: Option<Vec<f32>>,
+    heard: Heard,
     start: i64,
     lang: Option<String>,
     preferred: Vec<String>,
@@ -765,9 +924,23 @@ pub struct FinalPass {
     waiting: AtomicUsize,
     /// it is at a stretch
     busy: AtomicBool,
+    looks: Mutex<Looks>,
     /// its last stretch came back with an error, or it has no model
     pub failing: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// The final model's looks at the stretch being spoken.
+#[derive(Default)]
+struct Looks {
+    /// the model is loaded and times its words; and no look is under way before this
+    from: Option<Instant>,
+    /// one is under way
+    running: bool,
+    /// slow ones in a row
+    slow: u32,
+    /// a sentence's end it found: the stretch, how far into it, and what was said by then
+    found: Option<(u64, i64, Vec<Sentence>)>,
 }
 
 impl FinalPass {
@@ -789,24 +962,67 @@ impl FinalPass {
             queue: Mutex::new(Some(rx)),
             waiting: AtomicUsize::new(0),
             busy: AtomicBool::new(false),
+            looks: Mutex::default(),
             failing: AtomicBool::new(false),
             thread: Mutex::new(None),
         })
     }
 
-    fn start(self: &Arc<Self>) {
+    fn start(self: &Arc<Self>, light: Option<Arc<light::Engine>>) {
         let rx = self.queue.lock().unwrap().take().expect("started once");
         let me = self.clone();
-        let thread = std::thread::Builder::new().name("final-pass".into()).spawn(move || me.run(rx)).expect("final pass thread");
+        let thread = std::thread::Builder::new().name("final-pass".into()).spawn(move || me.run(rx, light)).expect("final pass thread");
         *self.thread.lock().unwrap() = Some(thread);
     }
 
-    /// pcm None: nothing to transcribe, just report the stretch as done.
-    fn submit(&self, id: u64, pcm: Option<Vec<f32>>, start: i64, lang: Option<String>, preferred: Vec<String>) {
+    /// With nothing `heard`, the stretch is just reported as done.
+    fn submit(&self, id: u64, heard: Heard, start: i64, lang: Option<String>, chosen: bool, preferred: Vec<String>) {
         if let Some(tx) = self.jobs.lock().unwrap().as_ref() {
-            self.waiting.fetch_add(pcm.as_ref().map_or(0, Vec::len), Ordering::SeqCst);
-            let _ = tx.send(Some(Job { id, pcm, start, lang, preferred }));
+            self.waiting.fetch_add(heard.own.len(), Ordering::SeqCst);
+            let _ = tx.send(Some(Job { look: false, chosen, id, heard, start, lang, preferred }));
         }
+    }
+
+    /// Look for a sentence's end in the stretch `id`, `audio` so far, if there is time for it
+    /// now: with nothing waiting, and not again too soon. Asked for every block.
+    fn look(&self, id: u64, start: i64, before: &[f32], audio: &[f32], lang: Option<String>) {
+        if (audio.len() as f64) < (MIN_CUT_S + SAID_AFTER_S) * SAMPLE_RATE as f64
+            || self.busy.load(Ordering::SeqCst)
+            || self.waiting.load(Ordering::SeqCst) > 0
+        {
+            return;
+        }
+        let mut looks = self.looks.lock().unwrap();
+        if looks.running || looks.from.is_none_or(|from| Instant::now() < from) {
+            return;
+        }
+        if let Some(tx) = self.jobs.lock().unwrap().as_ref() {
+            // not counted as waiting, nor the pass as busy: a look is no sign that it is behind
+            looks.running = tx.send(Some(Job { look: true, chosen: lang.is_some(), id, heard: Heard::new(before, audio, audio.len()), start, lang, preferred: Vec::new() })).is_ok();
+        }
+    }
+
+    /// How far into the stretch `id` a look found a sentence's end, and what was said by
+    /// then; told once.
+    fn sentence_end(&self, id: u64) -> Option<(i64, Vec<Sentence>)> {
+        self.looks.lock().unwrap().found.take().filter(|found| found.0 == id).map(|found| (found.1, found.2))
+    }
+
+    /// One look, with the model a stretch has loaded by now.
+    fn looked(&self, job: &Job, ready: Option<&mut (Model, Session)>, said: Option<&Said>) {
+        let begun = Instant::now();
+        // its failure costs nothing: the stretch itself will tell
+        let found = ready.and_then(|(model, session)| hear(session, model, &job.heard, job.lang.as_deref(), &self.vocabulary, job.start, &[], said).ok());
+        let mut looks = self.looks.lock().unwrap();
+        looks.running = false;
+        let (rest, slow) = look_rest(begun.elapsed(), looks.slow);
+        looks.slow = slow;
+        looks.from = Some(Instant::now() + rest);
+        looks.found = found.and_then(|mut found| {
+            let (at, n) = ended(&found, job.start, &job.heard.pcm[job.heard.own.clone()])?;
+            found.truncate(n);
+            Some((job.id, at, found))
+        });
     }
 
     fn stop(&self) {
@@ -832,25 +1048,48 @@ impl FinalPass {
         if self.busy.load(Ordering::SeqCst) { waiting } else { 0 }
     }
 
-    fn run(&self, rx: Receiver<Option<Job>>) {
+    fn run(&self, rx: Receiver<Option<Job>>, light: Option<Arc<light::Engine>>) {
         let load = self.model.lock().unwrap().take().expect("a model");
         let mut ready: Option<Option<(Model, Session)>> = None;
-        while let Ok(Some(job)) = rx.recv() {
+        let mut said: Option<Said> = None;
+        while let Ok(Some(mut job)) = rx.recv() {
+            if job.look {
+                self.looked(&job, ready.as_mut().and_then(Option::as_mut), said.as_ref());
+                continue;
+            }
             self.busy.store(true, Ordering::SeqCst); // before it leaves the count: see behind_by()
-            self.waiting.fetch_sub(job.pcm.as_ref().map_or(0, Vec::len), Ordering::SeqCst);
-            if let Some(pcm) = &job.pcm {
-                // loaded for the first stretch: what shows the live text goes before it
-                let ready = ready.get_or_insert_with(|| match load().and_then(|model| Ok((session(&model, Share::Final)?, model))) {
-                    Ok((session, model)) => Some((model, session)),
-                    Err(e) => {
-                        (self.on_error)(&format!("Final pass unavailable: {e}"));
-                        self.failing.store(true, Ordering::SeqCst);
-                        None
-                    }
-                });
-                if let Some((model, session)) = ready {
-                    match transcribe(session, model, pcm, job.lang.as_deref(), &self.vocabulary, job.start, &job.preferred) {
+            self.waiting.fetch_sub(job.heard.own.len(), Ordering::SeqCst);
+            if !job.heard.own.is_empty() {
+                let found = if let Some(engine) = &light {
+                    Some(engine.transcribe(&job.heard.pcm, job.heard.own.clone(), job.start, job.lang.as_deref(), &job.preferred, &self.vocabulary))
+                } else {
+                    // loaded for the first stretch: what shows the live text goes before it
+                    let ready = ready.get_or_insert_with(|| match load().and_then(|model| Ok((session(&model, Share::Final)?, model))) {
+                        Ok((session, model)) => {
+                            let timed = model.capabilities().is_ok_and(|c| times_words(&c));
+                            self.looks.lock().unwrap().from = timed.then(Instant::now);
+                            Some((model, session))
+                        }
+                        Err(e) => {
+                            (self.on_error)(&format!("Final pass unavailable: {e}"));
+                            self.failing.store(true, Ordering::SeqCst);
+                            None
+                        }
+                    });
+                    ready.as_mut().map(|(model, session)| {
+                        let ended = std::mem::take(&mut job.heard.ended);
+                        if job.chosen && !ended.is_empty() {
+                            Ok(ended)
+                        } else {
+                            hear(session, model, &job.heard, job.lang.as_deref(), &self.vocabulary, job.start, &job.preferred, said.as_ref())
+                                .map(|found| if found.is_empty() { ended } else { found })
+                        }
+                    })
+                };
+                if let Some(found) = found {
+                    match found {
                         Ok(found) => {
+                            said = found.last().map(Said::new).or(said);
                             for s in found {
                                 (self.on_sentence)(&s.text, s.lang.as_deref(), s.start, s.end);
                             }
@@ -872,6 +1111,43 @@ impl FinalPass {
     }
 }
 
+/// How long to rest after a look that `took` this long, `slow` ones having come right
+/// before it, and how many have now.
+fn look_rest(took: Duration, slow: u32) -> (Duration, u32) {
+    let (rest, most) = (took * LOOK_REST, LOOK_REST_MAX * (1 << slow.min(8)));
+    (rest.clamp(LOOK_EVERY, most), if rest > LOOK_REST_MAX { slow + 1 } else { 0 })
+}
+
+/// The last sentence that enough was said after, if there is one: how far into `pcm`, which
+/// starts at `start`, it ended, and how many of those `found` had by then.
+fn ended(found: &[Sentence], start: i64, pcm: &[f32]) -> Option<(i64, usize)> {
+    let sr = SAMPLE_RATE as f64;
+    let latest = start + pcm.len() as i64 - (SAID_AFTER_S * sr) as i64;
+    let (i, pair) = found.windows(2).enumerate().filter(|(_, w)| segmenter::finished(&w[0].text) && w[0].end <= latest).last()?;
+    let (a, b) = (pair[0].end - start, pair[1].start - start);
+    let at = quietest(pcm, a.min(b), a.max(b));
+    (at as f64 >= MIN_CUT_S * sr).then_some((at, i + 1))
+}
+
+/// The middle of the quietest 20 ms from 80 ms (a frame of the model's) before `a` to 80 ms after `b`.
+fn quietest(pcm: &[f32], a: i64, b: i64) -> i64 {
+    const FRAME: i64 = SAMPLE_RATE as i64 * 8 / 100;
+    const WINDOW: usize = SAMPLE_RATE / 50;
+    let from = (a - FRAME).clamp(0, pcm.len() as i64) as usize;
+    let to = (b + FRAME).clamp(from as i64, pcm.len() as i64) as usize;
+    pcm[from..to]
+        .chunks_exact(WINDOW)
+        .map(crate::audio::rms)
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or((from + to) / 2, |(i, _)| from + i * WINDOW + WINDOW / 2) as i64
+}
+
+/// The model tells when each word was said.
+fn times_words(caps: &Capabilities) -> bool {
+    matches!(caps.max_timestamp_kind, TimestampKind::Word | TimestampKind::Token)
+}
+
 /// One stretch through an offline model -> sentences with timeline spans.
 /// `lang` is a locale ("en-US"), a code ("en") or None to let the model detect it:
 /// one of the `preferred` locales, if any. A model that detects another listens again.
@@ -888,9 +1164,31 @@ pub fn transcribe(
     let mut out = Vec::new();
     for (at, piece) in offline.pieces(pcm) {
         let result = session.run(piece, &offline.options).map_err(err)?;
-        out.extend(offline.sentences(session, piece, start + at as i64, result)?);
+        out.extend(offline.sentences(session, piece, start + at as i64, result, 0..piece.len(), None)?);
     }
     Ok(out)
+}
+
+/// As `transcribe`, for the stretch in `heard`, which starts at `start`: what was said around
+/// it helps the model, and is left out. After a cut it goes on from what was `said` last.
+#[allow(clippy::too_many_arguments)]
+fn hear(
+    session: &mut Session,
+    model: &Model,
+    heard: &Heard,
+    lang: Option<&str>,
+    vocabulary: &[String],
+    start: i64,
+    preferred: &[String],
+    said: Option<&Said>,
+) -> Result<Vec<Sentence>, String> {
+    let offline = Offline::new(model, lang, vocabulary, preferred)?;
+    let own = heard.own.clone();
+    if offline.options.timestamps == TimestampKind::None || heard.pcm.len() > offline.limit {
+        return transcribe(session, model, &heard.pcm[own], lang, vocabulary, start, preferred);
+    }
+    let result = session.run(&heard.pcm, &offline.options).map_err(err)?;
+    offline.sentences(session, &heard.pcm, start - own.start as i64, result, own.clone(), said.filter(|_| own.start > 0))
 }
 
 /// Several stretches at once, `(audio, start)`: on a graphics card one pass for all of
@@ -920,7 +1218,7 @@ pub fn transcribe_batch(
     };
     let mut out: Vec<Result<Vec<Sentence>, String>> = stretches.iter().map(|_| Ok(Vec::new())).collect();
     for ((i, start, piece), result) in pieces.into_iter().zip(results) {
-        let found = result.map_err(err).and_then(|result| offline.sentences(session, piece, start, result));
+        let found = result.map_err(err).and_then(|result| offline.sentences(session, piece, start, result, 0..piece.len(), None));
         match (&mut out[i], found) {
             (Ok(all), Ok(found)) => all.extend(found),
             (slot @ Ok(_), Err(e)) => *slot = Err(e),
@@ -949,8 +1247,7 @@ impl<'a> Offline<'a> {
         if !vocabulary.is_empty() && model.supports(Feature::Vocabulary) {
             options.vocabulary = vocabulary.to_vec();
         }
-        let timed = matches!(caps.max_timestamp_kind, TimestampKind::Word | TimestampKind::Token);
-        options.timestamps = if timed { TimestampKind::Word } else { TimestampKind::None };
+        options.timestamps = if times_words(&caps) { TimestampKind::Word } else { TimestampKind::None };
         let limit = if caps.max_audio_ms > 0 { (caps.max_audio_ms as usize * 16).saturating_sub(SAMPLE_RATE) } else { usize::MAX };
         let known = preferred.iter().filter(|p| supported(Some(p), &caps.languages).is_some()).cloned().collect();
         Ok(Offline { options, languages: caps.languages, limit, lang, preferred, known })
@@ -963,8 +1260,16 @@ impl<'a> Offline<'a> {
     }
 
     /// What the model heard in `piece`, which starts at `base`, as sentences: heard again
-    /// in the nearest preferred language when it detected another.
-    fn sentences(&self, session: &mut Session, piece: &[f32], base: i64, mut result: Transcript) -> Result<Vec<Sentence>, String> {
+    /// in the nearest preferred language when it detected another. Only those `within` it.
+    fn sentences(
+        &self,
+        session: &mut Session,
+        piece: &[f32],
+        base: i64,
+        mut result: Transcript,
+        within: std::ops::Range<usize>,
+        said: Option<&Said>,
+    ) -> Result<Vec<Sentence>, String> {
         let mut spoken = result.language.clone().filter(|l| !l.is_empty()).or_else(|| self.lang.map(str::to_string));
         if self.lang.is_none() && !self.known.is_empty() {
             if let Some(heard) = spoken.clone().filter(|s| !languages::allowed(Some(s), self.preferred)) {
@@ -975,6 +1280,12 @@ impl<'a> Offline<'a> {
             }
         }
         let words: Vec<(String, i64, i64)> = result.words.iter().map(|w| (w.text.clone(), w.t0_ms * 16, w.t1_ms * 16)).collect();
+        if within.len() < piece.len() {
+            let own = within.start as i64;
+            let from = said.map_or(own, |said| said.rest(&words, base, own));
+            let (text, words) = segmenter::within(&result.text, &words, from, within.end as i64);
+            return Ok(segmenter::sentences(&text, &words, base, base + within.end as i64, spoken.as_deref()));
+        }
         Ok(segmenter::sentences(&result.text, &words, base, base + piece.len() as i64, spoken.as_deref()))
     }
 }
@@ -1026,6 +1337,50 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_has_ended_once_more_was_said() {
+        let sr = SAMPLE_RATE as i64;
+        let said = |items: &[(&str, i64, i64)]| -> Vec<Sentence> {
+            items.iter().map(|(t, a, b)| Sentence { text: t.to_string(), lang: None, start: a * sr / 10, end: b * sr / 10 }).collect()
+        };
+        let mut pcm = vec![0.1; 6 * SAMPLE_RATE];
+        pcm[2 * SAMPLE_RATE..2 * SAMPLE_RATE + 800].fill(0.0); // the breath between the first two
+        let cut = |items: &[(&str, i64, i64)]| ended(&said(items), 0, &pcm).map(|(at, _)| at * 100 / sr);
+        let first = cut(&[("One.", 0, 20), ("Two", 20, 60)]).unwrap();
+        assert!((200..=205).contains(&first), "in the breath: {first}");
+        let last = cut(&[("One.", 0, 20), ("Two.", 20, 45), ("And", 52, 60)]).unwrap();
+        assert!((442..=528).contains(&last), "after the second: {last}");
+        assert_eq!(ended(&said(&[("One.", 0, 20), ("Two.", 20, 45), ("And", 52, 60)]), 0, &pcm).unwrap().1, 2);
+        assert_eq!(cut(&[("One two", 0, 20), ("three.", 20, 60)]), None, "not finished");
+        assert_eq!(cut(&[("One.", 0, 56), ("Two", 57, 60)]), None, "too little said after it");
+        assert_eq!(cut(&[("One.", 0, 60)]), None, "the last one may go on");
+        assert_eq!(cut(&[("One.", 0, 4), ("Two", 4, 60)]), None, "too short alone");
+    }
+
+    #[test]
+    fn after_a_cut_no_word_is_lost_or_said_twice() {
+        let words: Vec<(String, i64, i64)> =
+            [("as", 100, 200), ("well,", 260, 500), ("apart", 500, 700)].map(|(w, a, b)| (w.to_string(), a, b)).to_vec();
+        let said = |to, word: &str| Said::new(&Sentence { text: format!("setup {word}"), lang: None, start: 0, end: to });
+        let left = |said: Said| segmenter::within("as well, apart", &words, said.rest(&words, 0, 300), 1000).0;
+        assert_eq!(left(said(320, "well.")), "apart", "the same word, timed later");
+        assert_eq!(left(said(320, "fine.")), "well, apart");
+        assert_eq!(left(said(200, "as")), "well, apart", "missed before the cut");
+        let words: Vec<(String, i64, i64)> =
+            [("Yeah.", 100, 300), ("Yeah,", 310, 500), ("ship", 500, 700)].map(|(w, a, b)| (w.to_string(), a, b)).to_vec();
+        let rest = said(320, "yeah.").rest(&words, 0, 300);
+        assert_eq!(segmenter::within("Yeah. Yeah, ship", &words, rest, 1000).0, "Yeah, ship", "said twice indeed");
+    }
+
+    #[test]
+    fn a_slow_computer_rests_from_looking() {
+        let s = Duration::from_secs;
+        assert_eq!(look_rest(Duration::from_millis(20), 3), (LOOK_EVERY, 0));
+        assert_eq!(look_rest(s(3), 0), (s(4), 1), "it may be the cold start");
+        assert_eq!(look_rest(s(3), 1), (s(8), 2));
+        assert_eq!(look_rest(s(3), 5), (s(30), 6));
+    }
+
+    #[test]
     fn behind_until_it_has_caught_up() {
         assert!(!is_behind(BEHIND - 1, false));
         assert!(is_behind(BEHIND, false));
@@ -1058,14 +1413,14 @@ mod tests {
             }),
             Box::new(|_| {}),
         );
-        let submit = |id| pass.submit(id, Some(vec![0.0; 2 * BEHIND]), 0, None, vec![]);
+        let submit = |id| pass.submit(id, Heard::new(&[], &vec![0.0; 2 * BEHIND], 2 * BEHIND), 0, None, false, vec![]);
         let idle = || (0..500).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
             !pass.busy.load(Ordering::SeqCst)
         });
         submit(1);
         assert_eq!(pass.behind_by(), 0, "about to be taken");
-        pass.start();
+        pass.start(None);
         assert_eq!(done.recv().unwrap(), 1);
         submit(2); // while it is at the first
         assert_eq!(pass.behind_by(), 2 * BEHIND);

@@ -67,25 +67,25 @@
       <ul>
         <li><strong>Keep recordings</strong>, in Settings › History: all of them, which is the default, or only the last 5, 10, 20 or 50. Older ones are deleted after each new recording.</li>
         <li><strong>Delete a recording</strong> in History: its row in the database and its folder go.</li>
-        <li><strong>Keep dictations</strong>, in Settings › History, is on by default. Turn it off to keep none; Clear history on the Dictation page deletes those already kept, with their audio.</li>
-        <li><strong>Uninstall</strong> with “Delete the application data” ticked, and the whole folder goes, models included.</li>
+        <li><strong>Keep dictations</strong> in Settings › History saves the last 1,000 dictations by default. Turn it off to stop saving new ones. Clear history in Write &amp; dictate deletes the ones already saved, including their audio.</li>
+        <li><strong>Uninstall</strong> on Windows with “Delete the application data” ticked to remove the folder, models included. On Mac and Linux, <a href="/support/#uninstall">remove the folder separately</a>.</li>
       </ul>
 
       <h2 id="connections">Every connection Subtle makes</h2>
       <h3>1. The models</h3>
-      <p>On the first start, and when you download another model on the Models page, Subtle downloads:</p>
+      <p>Downloads start after setup and depend on the models and spoken languages you choose. Changing those choices can start another download.</p>
       <ul>
-        <li>its speech models from Hugging Face, from <a href="https://huggingface.co/handy-computer">huggingface.co/handy-computer</a>: Parakeet Ultra, Nemotron Streaming 3.5, Silero VAD and Streaming Sortformer, and any other final model you choose;</li>
-        <li>if you choose to run the language model on your computer, Gemma 4 E4B, from Hugging Face, from <a href="https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf">huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf</a>;</li>
-        <li>and then llama.cpp, which runs it, from GitHub, from <a href="https://github.com/ggml-org/llama.cpp/releases/tag/b12774">github.com/ggml-org/llama.cpp</a>.</li>
+        <li><strong>Light</strong> downloads TinyASR packs for your spoken languages and a voice detector from <a href="https://github.com/dkaraush/tinyasr">dkaraush/tinyasr</a> on GitHub (<code>raw.githubusercontent.com</code>). Auto-detect with multiple preferred languages also downloads TinyLID.</li>
+        <li><strong>High Quality</strong> downloads Nemotron Streaming 3.5 and Parakeet Ultra or another final model from <a href="https://huggingface.co/handy-computer">handy-computer on Hugging Face</a>. Silero VAD and Nemotron 3 Diarization come from the same source. Light downloads these two models the first time you start a meeting or transcribe a file.</li>
+        <li><strong>Local translation, editing and notes</strong> use <a href="https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf">Gemma 4 E4B from Google on Hugging Face</a> and <a href="https://github.com/ggml-org/llama.cpp/releases/tag/b12774">llama.cpp from GitHub</a>.</li>
       </ul>
       <p>Hugging Face and GitHub hand each file over from their own download servers. Every file is pinned to one exact version and checked against its SHA-256 before it is used. These requests carry your IP address, as any download does, and nothing about you or your meetings. They follow the system's proxy settings.</p>
       <h3>2. Updates</h3>
-      <p>The app asks <code>https://updates.subtle.appkin.dev/<wbr>latest.json</code> whether there is a newer version 20 seconds after it starts, then every hour, and when you press Check now in Settings › Updates. If there is one, it downloads the new version from the same address and installs it once nothing is running. Subtle sends no identifier, account or usage data with these requests. The server is a Cloudflare R2 bucket; like any host, Cloudflare handles the IP address of each request.</p>
+      <p>The Windows installation, Mac app and Linux AppImage check for updates automatically. The standalone Windows program and Linux .deb skip this check. On builds with automatic updates, Subtle asks <code>https://updates.subtle.appkin.dev/<wbr>latest.json</code> whether there is a newer version 20 seconds after it starts, then every hour, and when you press Check now in Settings › Updates. If there is one, it downloads the new version from the same address and installs it once nothing is running. Subtle sends no identifier, account or usage data with these requests. The server is a Cloudflare R2 bucket; like any host, Cloudflare handles the IP address of each request.</p>
       <h3>3. The Windows installer, only if Windows needs it</h3>
       <p>On Windows, Subtle's window is drawn by Microsoft Edge WebView2, which is part of Windows 11 and current versions of Windows 10. If it is missing, the installer downloads Microsoft's WebView2 installer from Microsoft and runs it.</p>
       <h3>4. A language model provider, only if you add your key</h3>
-      <p>Translation, polishing and notes run on your computer by default. In Settings › Language model you can choose an API with your own key instead: Anthropic, OpenAI, Google Gemini, OpenRouter, or another OpenAI-compatible server at an address you enter. From then on, until you choose “This computer” again, Subtle sends that provider the text each of these tasks needs: a line of a meeting with the two before it and your vocabulary, a dictation, or the transcript of a meeting for its notes. Your audio is never sent. The provider handles that text under its own terms and privacy policy, and bills your key; we see none of it. Your key goes only to that provider. These requests follow the system's proxy settings, except to a server on your own computer.</p>
+      <p>Translation, polishing and notes run on your computer by default. In Settings › Language model you can choose an API with your own key instead: Anthropic, OpenAI, Google Gemini, OpenRouter, or another OpenAI-compatible server at an address you enter. While that provider is selected, Subtle sends it the text each task needs. This can include a draft or dictation, your instructions and vocabulary, recent conversation for translation, live summaries and suggested replies, or a meeting transcript for notes. Your audio is never sent. The provider handles that text under its own terms and privacy policy, and bills your key; we see none of it. Your key goes only to that provider. These requests follow the system's proxy settings, except to a server on your own computer.</p>
       <h3>5. Claude Code or Codex, only if you choose it</h3>
       <p>If Claude Code or Codex is installed on your computer (on Windows, also in WSL), Settings › Language model and the first start offer it. To find it, Subtle asks it for its version and whether you are signed in, and nothing else; on Windows, looking in WSL may start WSL. If you choose it, Subtle runs it, as you installed it, for each of the tasks above and hands it the same text an API would get. It sends that text to Anthropic or OpenAI under your own plan and its terms, and it counts against your plan’s limits. Your audio is never sent. Subtle never sees or keeps your sign-in: the program signs in on its own.</p>
       <h3>Nothing else</h3>
@@ -118,7 +118,7 @@
       <h2 id="rights">Your rights</h2>
       <p>You can ask what we hold about you, have it corrected or deleted, or object to its use: write to <a href="mailto:hello@appkin.dev">hello@appkin.dev</a>. You may also complain to a data protection authority; in Poland that is the President of the Personal Data Protection Office (UODO). You do not have to give us any data to use Subtle.</p>
 
-      <p class="updated">Last updated on 24 December 2026.</p>
+      <p class="updated">Last updated on 30 December 2026.</p>
     </div>
   </div>
 </main>

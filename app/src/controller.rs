@@ -18,6 +18,7 @@ use crate::cloud;
 use crate::dictation::{self, Dictation};
 use crate::harness;
 use crate::languages;
+use crate::light;
 use crate::llm::{self, LlmError, Remote};
 use crate::mcp;
 use crate::notes;
@@ -129,6 +130,8 @@ struct State {
     reply_job: bool,
     reply: Option<Value>,
     partials: BTreeMap<u64, String>,
+    /// their translation so far
+    draft: String,
     devices: Vec<Device>,
     device_error: Option<String>,
     default_speakers: Option<String>,
@@ -169,7 +172,7 @@ pub struct Controller {
 impl Controller {
     pub fn new(backend: &str) -> Arc<Controller> {
         let settings = Settings::load();
-        let final_model = settings.str("final_model").unwrap_or_else(|| catalog::DEFAULT_FINAL.into());
+        let final_model = settings.speech_model();
         let controller = Arc::new_cyclic(|me: &Weak<Controller>| Controller {
             backend: backend.to_string(),
             state: Mutex::new(State {
@@ -197,6 +200,7 @@ impl Controller {
                 reply_job: false,
                 reply: None,
                 partials: BTreeMap::new(),
+                draft: String::new(),
                 devices: Vec::new(),
                 device_error: None,
                 default_speakers: None,
@@ -309,7 +313,7 @@ impl Controller {
         }
         self.refresh_devices();
         self.spawn("prune", |_| dictation::prune_history()); // the first time it can be years of them
-        self.spawn("fetch", |c| c.fetch());
+        if self.settings.bool("welcome_done") { self.spawn("fetch", |c| c.fetch()); }
     }
 
     /// Something runs that an update must not cut short (a download, which would go on
@@ -380,14 +384,24 @@ impl Controller {
             self.emit("download", json!({"id": spec.id, "progress": share}));
             self.emit_status();
         };
-        let final_model = self.settings.str("final_model").unwrap_or_else(|| catalog::DEFAULT_FINAL.into());
-        let mut error = None;
-        for id in [final_model.as_str(), catalog::VAD, catalog::LIVE, catalog::DIAR] {
-            let spec = catalog::known(id);
-            if let Err(e) = catalog::ensure(spec, &|done, total| progress(spec, done, total)) {
-                error = Some(e);
-                break;
+        let settings = self.settings.snapshot();
+        let compact = settings["light_mode"] == true;
+        self.emit("models", json!({"models": self.model_list()}));
+        let error = (|| {
+            let files = if compact {
+                light::plan(&settings)?
+            } else {
+                let id = settings["final_model"].as_str().unwrap_or(catalog::DEFAULT_FINAL);
+                [id, catalog::VAD, catalog::LIVE, catalog::DIAR].into_iter().map(catalog::known).collect()
+            };
+            for spec in files {
+                if compact != self.settings.bool("light_mode") { break; }
+                catalog::ensure(spec, &|done, total| progress(spec, done, total))?;
             }
+            Ok::<_, String>(())
+        })().err();
+        if error.is_none() {
+            catalog::delete_retired();
         }
         let fetched = fetched.into_inner().unwrap();
         {
@@ -409,10 +423,14 @@ impl Controller {
     /// A download that failed is tried again now. None once the model is here.
     pub fn speech_wait(&self) -> Option<String> {
         let models = self.lock().models.clone();
-        let spec = catalog::known(&models.final_id);
-        if catalog::downloaded(spec) {
-            return None;
-        }
+        if !self.settings.bool("welcome_done") { return Some("Finish setting up Subtle first".into()); }
+        let files = if models.light.is_some() {
+            match light::required(self.settings.str("dictation_language").as_deref(), &self.settings.strings("preferred_languages")) {
+                Ok(files) => files,
+                Err(error) => return Some(error),
+            }
+        } else { vec![catalog::known(&models.final_id)] };
+        let spec = files.into_iter().find(|spec| !catalog::downloaded(spec))?;
         let (share, error, retry) = {
             let s = self.lock();
             (s.downloads.get(&spec.id).copied(), s.download_error.clone(), s.fetching == 0)
@@ -465,7 +483,7 @@ impl Controller {
 
     /// Use the final model the settings name, once nothing is using the models.
     fn switch_final(&self) {
-        let wanted = self.settings.str("final_model").unwrap_or_else(|| catalog::DEFAULT_FINAL.into());
+        let wanted = self.settings.speech_model();
         let busy = self.using_models();
         let old = {
             let mut s = self.lock();
@@ -542,7 +560,8 @@ impl Controller {
     /// Start the language model, downloading it on first use.
     pub fn prepare_translator(&self) {
         if llm::running() {
-            llm::warm();
+            // a meeting's lines, and its drafts
+            llm::warm(crate::translate::at_once() + usize::from(self.drafts()));
             return;
         }
         self.lock().translator = "loading".into();
@@ -719,7 +738,7 @@ impl Controller {
     /// The dictation hotkey went down: load what it will need while the user speaks.
     pub fn prepare_dictation(&self) {
         let models = self.lock().models.clone();
-        if models.get(Role::Final).is_err() {
+        if models.prepare(self.settings.str("dictation_language").as_deref(), &self.settings.strings("preferred_languages")).is_err() {
             return; // the release tries again and reports it
         }
         if self.dictation.lock().unwrap().as_ref().is_some_and(|d| d.to_draft()) {
@@ -735,7 +754,7 @@ impl Controller {
     /// in Settings tries again, not every dictation.
     pub fn prepare_llm(&self) {
         if llm::remote().is_some() {
-            return llm::warm();
+            return llm::warm(1);
         }
         {
             let s = self.lock();
@@ -767,6 +786,7 @@ impl Controller {
     }
 
     pub fn api_start(&self) -> ApiResult {
+        if !self.settings.bool("welcome_done") { return Err("Finish setting up Subtle first".into()); }
         {
             let mut s = self.lock();
             if self.closing() {
@@ -817,7 +837,7 @@ impl Controller {
                 format!(
                     "Speech: {spoken_name} · Translate to: {} · Final pass: {}",
                     languages::name(target.as_deref()).unwrap_or_else(|| "off".into()),
-                    catalog::known(&models.final_id).name
+                    models.name()
                 ),
                 "audio.wav: 16 kHz mono, as the recognizer heard it; times are positions in it".into(),
             ],
@@ -863,6 +883,7 @@ impl Controller {
             }
         });
         let me = self.me.clone();
+        let for_drafts = self.me.clone();
         let session = LiveSession::new(
             models.clone(),
             make_source,
@@ -874,6 +895,7 @@ impl Controller {
             Box::new(move || me.upgrade().map(|c| rules::from_json(&c.settings.get("replacements"))).unwrap_or_default()),
             translator_ready,
             preferred,
+            Box::new(move || for_drafts.upgrade().filter(|c| c.drafts()).and_then(|_| llm::draft_pace())),
         )
         .and_then(|session| session.start().map(|_| session));
         let session = match session {
@@ -890,13 +912,16 @@ impl Controller {
             st.stops_at = None;
             st.translating = session.translator.lock().unwrap().is_some();
             st.partials.clear();
+            st.draft.clear();
         }
         let wants_llm = target.is_some()
             || ((self.summarizes() || s.get("reply_enabled").and_then(Value::as_bool).unwrap_or(false)) && llm::chosen());
         let warm = models.clone();
         self.spawn("load", move |c| {
             // the speech models first, so they get the GPU's memory before the language model
-            for role in [Role::Live, Role::Vad, Role::Final, Role::Diar] {
+            let roles: &[Role] = if warm.light.is_some() { &[Role::Vad, Role::Diar] }
+                else { &[Role::Live, Role::Vad, Role::Final, Role::Diar] };
+            for &role in roles {
                 if warm.get(role).is_err() {
                     break; // the session's threads say so
                 }
@@ -934,6 +959,7 @@ impl Controller {
             let mut s = self.lock();
             s.stopping = false;
             s.partials.clear();
+            s.draft.clear();
         }
         let recorder = session.recorder.clone().expect("a meeting has a recorder");
         self.emit("session", json!({"started": false, "id": recorder.id, "folder": recorder.folder.to_string_lossy(), "recap": recap}));
@@ -1030,9 +1056,13 @@ impl Controller {
                     s.partials.remove(stretch);
                     ("final", json!({"stretch": stretch}), false)
                 }
-                Event::Sentence { id, text, lang } => {
+                Event::Draft(text) => {
+                    s.draft = text.clone();
+                    ("draft", json!({"text": text}), false)
+                }
+                Event::Sentence { id, text, lang, draft } => {
                     let line = json!({"id": id, "session": session_id, "text": text, "lang": lang, "speaker": null,
-                        "translation": if s.translating { json!("") } else { Value::Null }, "at": now() - s.session_started});
+                        "translation": if s.translating { json!("") } else { Value::Null }, "draft": draft, "at": now() - s.session_started});
                     s.lines.push(line.clone());
                     let excess = s.lines.len().saturating_sub(KEEP_LINES);
                     s.lines.drain(..excess);
@@ -1090,6 +1120,12 @@ impl Controller {
         if s.reply.take().is_some() {
             self.emit("reply", json!({"result": null}));
         }
+    }
+
+    /// What is still being said is translated too: as the summary, by itself only where it
+    /// is quick and free.
+    fn drafts(&self) -> bool {
+        self.settings.bool("draft_translation") && (self.settings.picked("draft_translation") || !llm::slow())
     }
 
     /// The live summary runs. On by itself (settings.rs), it does not where the model is on
@@ -1246,10 +1282,10 @@ impl Controller {
     // ---- state, settings ------------------------------------------------------
 
     pub fn api_state(&self) -> ApiResult {
-        let (lines, partials, reply, update) = {
+        let (lines, partials, draft, reply, update) = {
             let s = self.lock();
             let partials: Map<String, Value> = s.partials.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-            (s.lines.clone(), partials, s.reply.clone(), s.update.clone())
+            (s.lines.clone(), partials, s.draft.clone(), s.reply.clone(), s.update.clone())
         };
         let gpu = system::gpu().map(|(name, memory)| json!({"name": name, "memory": memory}));
         Ok(json!({
@@ -1264,6 +1300,7 @@ impl Controller {
             "lines": lines,
             "reply": reply,
             "partials": partials,
+            "draft": draft,
             "sessions": self.sessions(None, None)?,
             "dictations": self.dictations()?,
             "update": update,
@@ -1278,16 +1315,20 @@ impl Controller {
     }
 
     /// The settings as the window sees them: with what it may show of the API keys, and the
-    /// live summary off where it does not run by itself.
+    /// live summary and the drafts off where they do not run by themselves.
     pub fn public_settings(&self) -> Value {
         let mut settings = self.settings.snapshot();
         settings.insert("llm_keys".into(), cloud::hints());
         settings.insert("live_summary".into(), json!(self.summarizes()));
+        settings.insert("draft_translation".into(), json!(self.drafts()));
         Value::Object(settings)
     }
 
     pub fn api_settings(&self, changes: &Map<String, Value>) -> ApiResult {
         writing::validate(changes)?;
+        if changes.get("light_mode").is_some_and(|v| v != &self.settings.get("light_mode")) && self.using_models() {
+            return Err("Finish the current task before changing speech mode.".into());
+        }
         let changed = self.settings.update(changes)?;
         let has = |keys: &[&str]| keys.iter().any(|k| changed.contains_key(*k));
         let reset_live = has(&["live_summary", "reply_enabled", "reply_language", "reply_translation", "llm_provider", "llm_models", "llm_url"]);
@@ -1316,8 +1357,11 @@ impl Controller {
                 *session.asr.language.lock().unwrap() = language.as_str().filter(|l| !l.is_empty()).map(str::to_string);
             }
         }
-        if changed.contains_key("final_model") {
+        if has(&["light_mode", "final_model"]) {
             self.switch_final();
+        } else if self.settings.bool("welcome_done") && (changed.contains_key("welcome_done")
+            || (self.settings.bool("light_mode") && has(&["speech_language", "dictation_language", "preferred_languages"]))) {
+            self.spawn("fetch", |c| c.fetch());
         }
         if changed.contains_key("unload_after_min") {
             self.schedule_unload();
@@ -1475,10 +1519,14 @@ impl Controller {
 
     pub fn model_list(&self) -> Value {
         let downloads = self.lock().downloads.clone();
+        let packs = if self.settings.bool("light_mode") {
+            light::plan(&self.settings.snapshot()).unwrap_or_default()
+        } else { Vec::new() };
         Value::Array(
             catalog::CATALOG
                 .iter()
                 .filter(|s| ["live", "final", "llm"].contains(&s.role))
+                .chain(packs)
                 .map(|s| {
                     json!({"id": s.id, "name": s.name, "role": s.role, "about": s.about, "ru": s.ru, "en": s.en, "speed": s.speed,
                         "size": s.size, "downloaded": catalog::downloaded(s), "progress": downloads.get(&s.id)})
@@ -1940,6 +1988,7 @@ impl Controller {
     }
 
     pub fn api_transcribe_file(&self, path: &str) -> ApiResult {
+        if !self.settings.bool("welcome_done") { return Err("Finish setting up Subtle first".into()); }
         let source = PathBuf::from(path);
         if !source.is_file() {
             return Err(format!("No such file: {path}").into());
@@ -2020,7 +2069,7 @@ impl Controller {
                 },
                 format!(
                     "Speech: {} on {}",
-                    catalog::known(&self.settings.str("final_model").unwrap_or_default()).name,
+                    models.name(),
                     models.backend().unwrap_or_else(|| "not loaded yet".into())
                 ),
                 format!("Language model: {}", llm::name(false)),
@@ -2063,6 +2112,8 @@ impl Controller {
         }
         self.cancel_unload();
         llm::stop();
+        #[cfg(target_os = "macos")]
+        system::end_with(0); // the shell exits by itself
     }
 
     // ---- the API, by name --------------------------------------------------------
@@ -2085,6 +2136,10 @@ impl Controller {
             "llm_key" => self.api_llm_key(&text("provider"), args.get("key").and_then(Value::as_str)),
             "llm_test" => self.api_llm_test(),
             "retry_translator" => self.api_retry_translator(),
+            "retry_packs" if self.settings.bool("light_mode") => {
+                self.spawn("fetch", |c| c.fetch());
+                Ok(Value::Null)
+            }
             "devices" => self.api_devices(),
             "hotkeys_pause" => self.api_hotkeys_pause(flag("paused")),
             "download" => self.api_download(&text("model_id")),

@@ -1,9 +1,9 @@
 //! Transcribing a recorded file at the best quality the models give.
 //!
 //! The file is cut into stretches of speech at pauses, each goes through the final
-//! model, speakers are found over the whole file with the same windowed diarizer
-//! meetings use, sentences are translated, and everything is saved like a meeting
-//! (audio.wav + transcript.md) under History.
+//! model, speakers are found over the whole file first, with the model meetings use,
+//! sentences are translated, and everything is saved like a meeting (audio.wav +
+//! transcript.md) under History.
 //!
 //! Files are read in-process (WAV, MP3, AAC/M4A/MP4, FLAC, Ogg Vorbis, MKV/WebM with
 //! those, AIFF, CAF); what that cannot read (Opus, say) goes through an ffmpeg beside
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use crate::asr::{self, Models, Role, Share, SAMPLE_RATE, SPEECH_LEVEL};
 use crate::audio::Downmixer;
 use crate::cleanup::clean;
-use crate::diarize::{self, Diarizer};
+use crate::diarize::{self, Numbers, Turn};
 use crate::pipeline::{next_id, JOIN_PAUSE};
 use crate::record::Recorder;
 use crate::rules::{self, Rule};
@@ -34,9 +34,6 @@ const MAX_STRETCH: i64 = 20 * SAMPLE_RATE as i64;
 const JOIN_GAP: i64 = SAMPLE_RATE as i64 / 2;
 /// each stretch starts and ends 0.2 s outside its speech
 const PAD: i64 = SAMPLE_RATE as i64 / 5;
-/// audio added per diarization round: half of what a round hears, so that speakers keep their
-/// numbers from one to the next, and all is heard only twice
-const DIARIZE_STEP: usize = 60 * SAMPLE_RATE;
 /// Stretches recognized at once: a graphics card takes them in one pass.
 const BATCH: usize = 4;
 /// The rest of the translations are given up when the language model neither answers nor
@@ -257,8 +254,11 @@ pub fn transcribe_file(job: Job, emit: Emit) -> Result<(), String> {
     let spans = stretches(&job.models, &pcm)?;
     let pcm = level(pcm, &spans);
 
+    // the speech model first, as in a meeting: the language model may take the rest of the graphics card's memory
+    job.models.prepare(job.language.as_deref(), &job.preferred)?;
+
     let language = languages::spoken(job.language.as_deref(), &job.preferred);
-    let final_name = catalog_name(&job.models.final_id);
+    let final_name = job.models.name();
     let path_text = job.path.to_string_lossy().to_string();
     let recorder = Arc::new(Recorder::new(
         &job.folder,
@@ -291,14 +291,19 @@ pub fn transcribe_file(job: Job, emit: Emit) -> Result<(), String> {
                     emit("translation", json!({"id": id, "text": text, "error": error}));
                 }
             }),
+            None, // nobody is speaking
             job.vocabulary.clone(),
             job.translator_ready.clone(),
             true,
         )
     });
     let result = (|| {
-        let lines = transcribe_spans(&pcm, &spans, &job, language.as_deref(), translator.as_ref(), &recorder, &emit)?;
-        find_speakers(&pcm, &lines, &job.models, &recorder, &emit)
+        // before the text: a sentence is never joined to another voice's
+        let turns = find_speakers(&pcm, &job.models, &emit).unwrap_or_else(|e| {
+            emit("error", json!({"message": format!("The lines have no speakers: {e}")}));
+            Vec::new()
+        });
+        transcribe_spans(&pcm, &spans, &turns, &job, language.as_deref(), translator.as_ref(), &recorder, &emit)
     })();
     // whatever happened, save what was done
     if let Some(translator) = &translator {
@@ -316,27 +321,28 @@ pub fn transcribe_file(job: Job, emit: Emit) -> Result<(), String> {
     result
 }
 
-fn catalog_name(id: &str) -> String {
-    crate::catalog::by_id(id).map_or(id.to_string(), |s| s.id.clone())
-}
-
+#[allow(clippy::too_many_arguments)]
 fn transcribe_spans(
     pcm: &[f32],
     spans: &[(i64, i64)],
+    turns: &[Turn],
     job: &Job,
     language: Option<&str>,
     translator: Option<&Arc<Translator>>,
     recorder: &Arc<Recorder>,
     emit: &Emit,
-) -> Result<Vec<(i64, i64, i64)>, String> {
-    let mut lines = Vec::new();
+) -> Result<(), String> {
+    let mut heard = false;
+    let mut numbers = Numbers::default();
     let mut joiner = Joiner::new(JOIN_PAUSE); // a sentence cut at a pause, glued back to its rest
     let mut put = |text: String, lang: Option<String>, start: i64, end: i64| {
+        heard = true;
         let id = next_id();
-        let line = json!({"id": id, "session": recorder.id, "text": text, "lang": lang, "speaker": null,
+        let speaker = diarize::speaker(turns, start, end).map(|s| numbers.of(s));
+        let line = json!({"id": id, "session": recorder.id, "text": text, "lang": lang, "speaker": speaker,
             "translation": if translator.is_some() { json!("") } else { Value::Null }, "at": start as f64 / SAMPLE_RATE as f64});
-        lines.push((id, start, end));
-        if let Err(e) = recorder.sentence(id, &text, lang.as_deref(), start, end) {
+        let saved = recorder.sentence(id, &text, lang.as_deref(), start, end);
+        if let Err(e) = saved.and_then(|_| speaker.map_or(Ok(()), |n| recorder.speaker(id, &n.to_string()))) {
             emit("error", json!({"message": format!("Not saved to History: {e}")}));
         }
         emit("file", json!({"line": line}));
@@ -344,13 +350,29 @@ fn transcribe_spans(
             t.submit(id, &text, lang.as_deref());
         }
     };
-    let model = job.models.get(Role::Final)?;
-    let mut session = asr::session(&model, Share::Alone)?;
+    let mut full = if job.models.light.is_none() {
+        let model = job.models.get(Role::Final)?;
+        Some((asr::session(&model, Share::Alone)?, model))
+    } else { None };
     for (n, batch) in spans.chunks(BATCH).enumerate() {
         let i = n * BATCH;
-        emit("file", json!({"stage": format!("Transcribing {} of {}", i + 1, spans.len()), "progress": 0.1 + 0.75 * i as f64 / spans.len() as f64}));
+        emit("file", json!({"stage": format!("Transcribing {} of {}", i + 1, spans.len()), "progress": 0.15 + 0.8 * i as f64 / spans.len() as f64}));
         let stretches: Vec<(&[f32], i64)> = batch.iter().map(|(a, b)| (&pcm[*a as usize..(*b as usize).min(pcm.len())], *a)).collect();
-        let results = asr::transcribe_batch(&mut session, &model, &stretches, language, &job.vocabulary, &job.preferred);
+        let results = if let Some(engine) = &job.models.light {
+            stretches.iter().map(|(piece, start)| {
+                // Very short replies confuse language detection. Let it hear the neighbouring
+                // speech too, but transcribe only this span.
+                let a = *start as usize;
+                let b = a + piece.len();
+                let margin = (16 * SAMPLE_RATE).saturating_sub(piece.len()) / 2;
+                let context = &pcm[a.saturating_sub(margin)..(b + margin).min(pcm.len())];
+                let lang = engine.language(context, language, &job.preferred)?;
+                engine.transcribe(piece, 0..piece.len(), *start, Some(&lang), &job.preferred, &job.vocabulary)
+            }).collect()
+        } else {
+            let (session, model) = full.as_mut().expect("full model");
+            asr::transcribe_batch(session, model, &stretches, language, &job.vocabulary, &job.preferred)
+        };
         for ((_, a), found) in stretches.iter().zip(results) {
             let found = match found {
                 Ok(found) => found,
@@ -363,7 +385,7 @@ fn transcribe_spans(
             for s in found {
                 let text = clean(&s.text, s.lang.as_deref());
                 if !text.is_empty() {
-                    for (text, lang, start, end) in joiner.add(&rules::apply(&text, &job.replacements), s.lang.as_deref(), s.start, s.end, None) {
+                    for (text, lang, start, end) in joiner.add(&rules::apply(&text, &job.replacements), s.lang.as_deref(), s.start, s.end, None, &|a, b| diarize::voice(turns, a, b)) {
                         put(text, lang, start, end);
                     }
                 }
@@ -373,43 +395,15 @@ fn transcribe_spans(
     for (text, lang, start, end) in joiner.flush() {
         put(text, lang, start, end);
     }
-    Ok(lines)
+    if !heard && job.models.light.is_some() && !spans.is_empty() {
+        return Err("Light found speech but could not transcribe it. Check the spoken language or try High Quality.".into());
+    }
+    Ok(())
 }
 
-fn find_speakers(pcm: &[f32], lines: &[(i64, i64, i64)], models: &Arc<Models>, recorder: &Arc<Recorder>, emit: &Emit) -> Result<(), String> {
-    emit("file", json!({"stage": "Finding speakers", "progress": 0.85}));
-    let (r, e1, e2) = (recorder.clone(), emit.clone(), emit.clone());
-    let m = models.clone();
-    let diarizer = Diarizer::new(
-        Box::new(move || m.get(Role::Diar)),
-        Box::new(move |id, number| {
-            match r.speaker(id, &number.to_string()) {
-                Ok(()) => {}
-                Err(e) => e1("error", json!({"message": format!("Not saved to History: {e}")})),
-            }
-            e1("speaker", json!({"id": id, "speaker": number}));
-        }),
-        Box::new(move |message| e2("error", json!({"message": message}))),
-        Box::new(|| false),
-    );
-    let model = models.get(Role::Diar)?;
-    let (mut session, max) = diarize::session(&model, Share::Alone)?;
-    let mut added = 0;
-    let mut at = 0;
-    while at < pcm.len() {
-        diarizer.feed(&pcm[at..(at + DIARIZE_STEP).min(pcm.len())]);
-        while added < lines.len() && lines[added].2 <= diarizer.heard() {
-            diarizer.add(lines[added].0, lines[added].1, lines[added].2);
-            added += 1;
-        }
-        diarizer.step(&mut session, max, false)?;
-        emit("file", json!({"progress": 0.85 + 0.1 * ((at + DIARIZE_STEP) as f64 / pcm.len() as f64).min(1.0)}));
-        at += DIARIZE_STEP;
-    }
-    for (id, start, end) in &lines[added..] {
-        diarizer.add(*id, *start, *end);
-    }
-    diarizer.step(&mut session, max, true)
+fn find_speakers(pcm: &[f32], models: &Models, emit: &Emit) -> Result<Vec<Turn>, String> {
+    emit("file", json!({"stage": "Finding speakers", "progress": 0.1}));
+    diarize::recording(&models.get(Role::Diar)?, pcm, &|share| emit("file", json!({"progress": 0.1 + 0.05 * share})))
 }
 
 #[cfg(test)]

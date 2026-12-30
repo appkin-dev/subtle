@@ -18,6 +18,7 @@ pub static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         "target_language": null,     // translation target; null = transcribe only. The welcome asks
         "file_target": "meeting",    // follow meetings, a separate language, or null for transcription only
         "live_summary": null,        // automatic locally or when the user opted into live replies
+        "draft_translation": null,   // translate what is still being said; null: with the local model only
         "reply_enabled": false,      // opt in to additional model requests during calls and after recording
         "reply_language": "en",      // the two drafts
         "reply_translation": null,   // summary and translations follow the transcript target by default
@@ -34,6 +35,7 @@ pub static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         "llm_models": {},            // provider -> model; none: the provider's default. Keys: cloud.rs, never here
         "llm_url": "",               // the "custom" provider's base URL
         // Models
+        "light_mode": false, // use language packs, keeping the full model choice for later
         "final_model": catalog::DEFAULT_FINAL,
         "vocabulary": [],
         "replacements": [],          // [{"from": "cloud code", "to": "Claude Code"}]: corrections (rules.rs)
@@ -51,7 +53,7 @@ pub static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         // Claude
         "claude_access": false,      // the MCP server (mcp.rs) answers Claude only when on
         // Asked once
-        "welcome_done": false,       // the first start's two questions: translation language, language model
+        "welcome_done": false,       // the first start: speech mode, translation language, language model
         "consent_reminded": false,   // the first meeting's reminder to tell the others
         "autostart_offered": false,  // after the first dictation typed: start with the computer?
     }) else {
@@ -121,6 +123,9 @@ impl Settings {
             let replies = values.get("reply_enabled").and_then(Value::as_bool).unwrap_or(false);
             return Value::Bool(local || replies);
         }
+        if key == "draft_translation" && values.get(key).is_none_or(Value::is_null) {
+            return Value::Bool(values.get("llm_provider").and_then(Value::as_str) == Some("local"));
+        }
         values.get(key).cloned().unwrap_or(Value::Null)
     }
 
@@ -142,10 +147,17 @@ impl Settings {
         strings(&self.get(key))
     }
 
+    pub fn speech_model(&self) -> String {
+        if self.bool("light_mode") { crate::light::ID.into() }
+        else { self.str("final_model").unwrap_or_else(|| catalog::DEFAULT_FINAL.into()) }
+    }
+
     pub fn snapshot(&self) -> Map<String, Value> {
         let values = self.values.lock().unwrap();
         let mut out = values.clone();
-        out.insert("live_summary".into(), Self::value(&values, "live_summary"));
+        for key in ["live_summary", "draft_translation"] {
+            out.insert(key.into(), Self::value(&values, key));
+        }
         out
     }
 
@@ -163,7 +175,12 @@ impl Settings {
                 return Err("Choose a supported language".into());
             }
         }
-        for key in ["reply_enabled", "live_summary"] {
+        if let Some(value) = changes.get("final_model") {
+            if !value.as_str().and_then(catalog::by_id).is_some_and(|s| s.role == "final") {
+                return Err("Choose a final speech model".into());
+            }
+        }
+        for key in ["reply_enabled", "live_summary", "draft_translation", "light_mode"] {
             if changes.get(key).is_some_and(|v| !v.is_boolean()) {
                 return Err("Choose whether to enable the meeting feature".into());
             }
@@ -174,6 +191,13 @@ impl Settings {
             if DEFAULTS.contains_key(key) && !same(&values[key.as_str()], value) {
                 changed.insert(key.clone(), value.clone());
             }
+        }
+        if changed.get("light_mode").unwrap_or(&values["light_mode"]) == true
+            && ["light_mode", "speech_language", "dictation_language", "preferred_languages"].iter().any(|key| changed.contains_key(*key))
+        {
+            let mut next = values.clone();
+            next.extend(changed.clone());
+            crate::light::plan(&next)?;
         }
         for (key, value) in &changed {
             values.insert(key.clone(), value.clone());
@@ -245,6 +269,21 @@ mod tests {
     }
 
     #[test]
+    fn light_requires_a_choice_and_keeps_the_high_quality_model() {
+        let file = temp("light");
+        let s = Settings::load_from(file.clone());
+        let set = |changes: Value| s.update(changes.as_object().unwrap());
+        assert!(set(json!({"light_mode": true})).is_err());
+        assert_eq!(s.speech_model(), catalog::DEFAULT_FINAL);
+        set(json!({"final_model": "Qwen3-ASR-1.7B", "light_mode": true, "preferred_languages": ["ru-RU"]})).unwrap();
+        assert_eq!(Settings::load_from(file.clone()).speech_model(), crate::light::ID);
+        assert!(set(json!({"preferred_languages": []})).is_err());
+        assert_eq!(s.strings("preferred_languages"), ["ru-RU"]);
+        set(json!({"light_mode": false})).unwrap();
+        assert_eq!(s.speech_model(), "Qwen3-ASR-1.7B");
+    }
+
+    #[test]
     fn only_what_differs_is_written() {
         let file = temp("differs");
         let s = Settings::load_from(file.clone());
@@ -268,6 +307,9 @@ mod tests {
         assert!(s.bool("welcome_done"));
         assert!(s.bool("live_summary"), "on with the local model");
         assert!(!s.picked("live_summary"), "by itself");
+        assert!(s.bool("draft_translation"));
+        s.update(&json!({"llm_provider": "claude-code"}).as_object().unwrap().clone()).unwrap();
+        assert!(!s.bool("draft_translation"), "requests that count against a plan are asked for");
         s.update(&json!({"live_summary": true}).as_object().unwrap().clone()).unwrap();
         assert!(s.picked("live_summary"));
     }

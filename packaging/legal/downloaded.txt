@@ -3,12 +3,16 @@ DOWNLOADED BY SUBTLE, NOT PART OF THE INSTALLER
 Subtle downloads these from their publishers when they are first needed, each checked
 against its SHA-256. They come under their own licences:
 
+Light mode (github.com/dkaraush/tinyasr, revision 39021c5):
+  TinyASR language packs and TinyLID                                         GPL-3.0-or-later
+  Silero VAD (github.com/snakers4/silero-vad)                                MIT
+
 Speech models: GGUF builds for transcribe.cpp by handy-computer (huggingface.co/handy-computer),
 quantized from these originals:
   Parakeet Ultra (Moondream, post-trained from NVIDIA Parakeet TDT 0.6B v3)  CC BY 4.0
   Nemotron 3.5 ASR Streaming 0.6B (NVIDIA)                                     OpenMDW 1.1
   Silero VAD v6.2 (Silero)                                                     MIT
-  Streaming Sortformer 4spk v2.1 (NVIDIA)                                      NVIDIA Open Model License
+  Nemotron 3 Diarization (NVIDIA)                                              OpenMDW 1.1
   Qwen3-ASR 1.7B (Qwen), optional                                              Apache 2.0
   Parakeet TDT 0.6B v3 (NVIDIA), optional                                      CC BY 4.0
   Whisper Large v3 Turbo (OpenAI), optional                                    MIT

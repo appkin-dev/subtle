@@ -48,7 +48,7 @@ Business model: none. Subtle is free and open source under the GNU GPL 3.0 or la
 
 Four claims, all confirmed by the owner as what Subtle stands on against Otter, Granola, Handy and Wispr Flow:
 
-1. **Local by default.** Speech recognition always runs on the user's machine, and so do translation, polishing and notes unless the user brings their own API key (below). There is no account, no Subtle cloud service, and audio never leaves the computer.
+1. **Local by default.** Speech recognition always runs on the user's machine, and so do translation, polishing and notes unless the user chooses their own API key, Claude Code or Codex. There is no account, no Subtle cloud service, and audio never leaves the computer.
 2. **Your own speech, translated.** Speak your language and English arrives, polished, in any app.
 3. **Claude reads your meetings.**
    - Claude Desktop and Claude Code get read-only MCP access to meetings, and the user can hide a meeting from it.
@@ -74,22 +74,22 @@ Four claims, all confirmed by the owner as what Subtle stands on against Otter, 
 
   - Models load on use (the speech model while the user is still speaking) and unload after 5 idle minutes.
   - VRAM taken by other programs (games, browsers) slows the language model 5–7×.
-- **First run downloads several GB of models.** There is progress, and the downloads are SHA-256 checked.
+- **First run.** Light uses TinyASR on the CPU and downloads selected speech packs (31–39 MB each). Meetings and files add about 110 MB on first use. High Quality downloads about 1.6 GB. Local translation adds about 5.2 GB to either mode. Downloads show progress and are SHA-256 checked.
 - **Updates** come from updates.subtle.appkin.dev, signed per version. They install only when nothing is running.
 
 ## Capabilities and Constraints
 
-**Engine.** transcribe.cpp (Vulkan or CPU) runs four models:
+**High Quality uses four models through transcribe.cpp.**
 - Parakeet Ultra: the final pass (default; Qwen3-ASR 1.7B is an option);
 - Nemotron streaming: the live preview;
 - Silero VAD: speech detection;
-- Sortformer: speakers, up to 4 at once.
+- Nemotron 3 Diarization: speakers, up to 8 in a meeting.
 
 Gemma 4 E4B in llama.cpp does translation, polishing and notes.
 
-**Bring your own key.** In Settings › Language model the user can hand translation, polishing and notes to an API with their own key instead of Gemma (`subtle/cloud.py`): Anthropic's Messages API, or any OpenAI-compatible API (OpenAI, Google Gemini, OpenRouter, or a server at an address the user gives, such as Ollama). Then the text of each request goes to that provider, billed to the user's key; audio never does, and Gemma is neither downloaded nor loaded. Keys live in `api_keys.json` in the data folder and never reach the window. The owner decided this on 5 December 2026.
+**Bring your own key.** In Settings › Language model the user can hand translation, polishing and notes to an API with their own key instead of Gemma (`app/src/cloud.rs`): Anthropic's Messages API, or any OpenAI-compatible API (OpenAI, Google Gemini, OpenRouter, or a server at an address the user gives, such as Ollama). Then the text of each request goes to that provider, billed to the user's key; audio never does, and Gemma is neither downloaded nor loaded. Keys live in `api_keys.json` in the data folder and never reach the window. The owner decided this on 5 December 2026.
 
-**Storage.** Data lives in `subtle.db`, with a session folder per meeting holding `audio.wav`, the transcript and `notes.md`. API keys, if any, are in `api_keys.json`. The data folder is `%LOCALAPPDATA%\io.github.muspelheim.subtle`.
+**Storage.** Data lives in `subtle.db`, with a session folder per meeting holding `audio.wav`, the transcript and `notes.md`. API keys, if any, are in `api_keys.json`. On Windows the data folder is `%LOCALAPPDATA%\io.github.muspelheim.subtle`.
 
 **Terminology used in the product:**
 
@@ -135,14 +135,14 @@ Gemma 4 E4B in llama.cpp does translation, polishing and notes.
 - **Measurements on real recordings, in `docs/guide.md`:**
   - final-pass accuracy examples: Parakeet "100k but actual price was 80k" against Nemotron "one hundred K butal privacy eighty K";
   - whole-phrase translation turned 163 lines into 100 and 72 fragments into 9;
-  - speaker labels match a whole-recording labelling 95–100%;
+  - on three meetings Nemotron 3 Diarization agreed with its own whole-recording labels for 84–97% of speech, without a human reference;
   - the dictation speed table per hardware.
 - **Screenshots.** `landing/assets/img/`: a meeting in English translated into Spanish, suggested replies, a draft rewritten in English, a finished meeting's notes, the Claude settings.
 - **Absent, and not to be fabricated:** customers, testimonials, user counts, press, prices, reviews and comparison benchmarks against competitors.
 
 ## Product Principles
 
-1. **Nothing leaves the machine unless the user sends it.** Every feature must work offline on the user's hardware. The one way out is the user's own API key for the language model, opt-in, text only, and said plainly where it is set. Subtle runs no cloud service of its own.
+1. **Nothing leaves the machine unless the user sends it.** Every feature must work offline on the user's hardware. Sending text to a language model via API, Claude Code or Codex requires an explicit choice. Giving Claude read access to meetings is a separate opt-in. Subtle runs no cloud service of its own.
 2. **The user's language in, the work language out.** Speech in any language becomes usable English (or the chosen target) where the user needs it. Translation and polish serve being understood, not literal fidelity.
 3. **Say what is happening and how long it takes.** The user sees:
    - each step: listening, recognizing, polishing, loading models;
