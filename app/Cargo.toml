@@ -49,7 +49,7 @@ tinyasr = "0.2.0"
 cpal = "0.18"
 # Every session and dictation, searchable (SQLite with FTS5, compiled in).
 rusqlite = { version = "0.44", features = ["bundled"] }
-fancy-regex = "0.21"
+fancy-regex = "0.22"
 regex = "1"
 sha2 = "0.10"
 hex = "0.4"
