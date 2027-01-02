@@ -7,7 +7,7 @@ Running it from source, the tests, the installers, updates and releases, and the
 Subtle is one Rust program (`app/`): the window, the tray, one running copy, start
 with the computer and updates are [Tauri](https://tauri.app)'s; around them the core
 (`app/src/controller.rs`) serves the page (`app/web/`, compiled into the program) on
-127.0.0.1, and the window shows it. Light mode uses the pinned [TinyASR Rust source](../app/vendor/README.md) with language packs listed in `app/src/light.rs`. High Quality speech recognition, voice activity and speakers use
+127.0.0.1, and the window shows it. Light mode uses [TinyASR](https://github.com/dkaraush/tinyasr) (`tinyasr`) with the language packs listed in `app/src/light.rs`. High Quality speech recognition, voice activity and speakers use
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) with ggml, linked in
 (`transcribe-cpp`); the history is SQLite with full-text search (`rusqlite`, compiled
 in); files are read in the program (`symphonia`), and only what it cannot read (Opus,
