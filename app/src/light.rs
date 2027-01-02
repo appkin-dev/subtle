@@ -12,10 +12,14 @@ use crate::segmenter::{self, Sentence};
 
 pub const ID: &str = "tinyasr";
 const REV: &str = "39021c5372df3d311c9968583c60331e03ab097b";
+// The English pack came later. The others did not change: under their old
+// revision, hence name, nobody downloads them again.
+const EN_REV: &str = "17d480f8b9fba8cce6e46d91e4c66a339df0e00a";
+const EN: &str = "en.tzf";
 const VAD: &str = "silero_vad.onnx";
 const LID: &str = "tinylid.bin";
 
-// Measured against the exact compressed files at REV. Keep the revision in the
+// Measured against the exact compressed files at their revision. Keep it in the
 // local name so an older installation can never load a different format.
 pub static PACKS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     [
@@ -28,6 +32,11 @@ pub static PACKS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             "bg-sr-hr-bs-sl-mk.tzf",
             36792926,
             "633afa5ce0d5f8395bf340c40d74135e8c688e9039d7a29b2f3793ceb1fe55a9",
+        ),
+        (
+            EN,
+            35370459,
+            "90099a89382206519d84202a902d818cac6779187932e2b1f4571c48ba314574",
         ),
         (
             "en-es-it-pt.tzf",
@@ -112,20 +121,21 @@ pub static PACKS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             LID => "language detection".into(),
             _ => id.trim_end_matches(".tzf").to_uppercase(),
         };
+        let rev = if id == EN { EN_REV } else { REV };
         Spec {
             id: id.into(),
             name: format!("TinyASR · {label}"),
             role: "light",
             repo: "dkaraush/tinyasr".into(),
-            revision: REV.into(),
-            file: format!("tiny-{}-{id}.gz", &REV[..8]),
+            revision: rev.into(),
+            file: format!("tiny-{}-{id}.gz", &rev[..8]),
             sha256: sha.into(),
             size,
             about: "",
             ru: "",
             en: "",
             speed: 0,
-            source: format!("https://raw.githubusercontent.com/dkaraush/tinyasr/{REV}/models/{id}.gz"),
+            source: format!("https://raw.githubusercontent.com/dkaraush/tinyasr/{rev}/models/{id}.gz"),
         }
     })
     .collect()
@@ -142,11 +152,19 @@ fn code(locale: &str) -> &str {
     }
 }
 
+/// What the recognizer is told: the English pack knows these regions, no other pack any.
+fn variant(locale: &str) -> &str {
+    match locale {
+        "en-US" | "en-CA" | "en-GB" | "en-AU" => locale,
+        _ => code(locale),
+    }
+}
+
 fn pack(locale: &str) -> Result<&'static Spec, String> {
     let lang = code(locale);
-    // English appears twice. Prefer the pack tested for English, Russian and Ukrainian.
+    // Two shared packs have English too. Its own makes about a quarter fewer errors.
     if lang == "en" {
-        return Ok(spec("en-ru-uk.tzf"));
+        return Ok(spec(EN));
     }
     PACKS
         .iter()
@@ -227,7 +245,7 @@ impl Engine {
         })?;
         model.set_threads(crate::system::cores().min(4));
         let model = Arc::new(model);
-        if packs.len() == 2 {
+        if packs.len() == 3 {
             packs.remove(0);
         }
         packs.push((asset.id.clone(), model.clone()));
@@ -272,7 +290,7 @@ impl Engine {
         let phrases: Vec<_> = vocabulary.iter().map(String::as_str).collect();
         // Keep context across forced cuts but only emit words centred in this stretch.
         let decode = |beam, pad| -> Result<Vec<Sentence>, String> {
-            let mut t = tinyasr::Transcription::new(&model, code(&lang), beam)?;
+            let mut t = tinyasr::Transcription::new(&model, variant(&lang), beam)?;
             t.set_context_phrases(&phrases, 0.);
             if pad {
                 t.push(&[0.; 4800]);
@@ -330,7 +348,7 @@ impl<'a> Preview<'a> {
     pub fn new(model: &'a tinyasr::Models, lang: &str, vocab: &[String]) -> Result<Self, String> {
         let mut session = tinyasr::Session::new(
             model,
-            code(lang),
+            variant(lang),
             tinyasr::Options {
                 low_cpu: true,
                 ..Default::default()
@@ -381,7 +399,24 @@ mod tests {
             assert_eq!(model.sha256.len(), 64);
         }
         assert_eq!(code("nb-NO"), "no");
+        assert_eq!(pack("en-GB").unwrap().id, EN);
+        assert_eq!(pack("ru-RU").unwrap().id, "en-ru-uk.tzf");
         assert!(pack("unknown").is_err());
+    }
+
+    #[test]
+    fn the_recognizer_gets_a_region_only_where_it_knows_one() {
+        let told = ["en-GB", "en-US", "en-NZ", "en", "pt-BR", "nb-NO"].map(variant);
+        assert_eq!(told, ["en-GB", "en-US", "en", "en", "pt", "no"]);
+    }
+
+    #[test]
+    fn only_the_english_pack_is_downloaded_again() {
+        for s in PACKS.iter() {
+            let rev = if s.id == EN { "17d480f8" } else { "39021c53" };
+            assert_eq!(s.file, format!("tiny-{rev}-{}.gz", s.id));
+            assert!(s.url().contains(&format!("/{rev}")));
+        }
     }
 
     #[test]
@@ -389,9 +424,9 @@ mod tests {
         let locales = ["en-GB", "en-US", "ru-RU", "uk-UA", "pl-PL"].map(String::from);
         assert!(required(None, &[]).is_err());
         assert_eq!(required(None, &locales[..2]).unwrap().len(), 2);
-        assert_eq!(required(None, &locales[..4]).unwrap().len(), 3);
+        assert_eq!(required(None, &locales[..4]).unwrap().len(), 4);
         let files = required(None, &locales).unwrap();
-        assert_eq!(files.iter().map(|s| s.size).sum::<u64>(), 71_029_598);
+        assert_eq!(files.iter().map(|s| s.size).sum::<u64>(), 106_400_057);
         assert!(files.iter().all(|s| s.role == "light"));
     }
 
@@ -402,7 +437,7 @@ mod tests {
         settings.insert("speech_language".into(), json!("en-GB"));
         settings.insert("preferred_languages".into(), json!(["ja-JP", "de-DE"]));
         settings.insert("target_language".into(), json!("pl"));
-        assert_eq!(plan(&settings).unwrap().iter().map(|s| s.size).sum::<u64>(), 35_337_796);
+        assert_eq!(plan(&settings).unwrap().iter().map(|s| s.size).sum::<u64>(), 70_708_255);
         settings.insert("speech_language".into(), json!("pl-PL"));
         assert_eq!(plan(&settings).unwrap().len(), 3);
     }
